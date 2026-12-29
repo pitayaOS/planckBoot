@@ -165,7 +165,7 @@ static int trust_lists(struct scratch *s, u8 *chosen, u8 *e, char *path, u32 n, 
         move(to + place, file + at, length); begin[i] = place; place = (place + length + 15) & ~15ul;      /* move() writes up to 31 bytes more; the next list or nothing lies there */
     }
     const u32 mine = le32((const u8 *)own) ? le32((const u8 *)own + 20) : 0;
-    if (le32((const u8 *)own)) { if (mine > 64 || !(number[2] = trust_module((const u8 *)own, 24 + 24 * (u64)mine))) return failed("our list", "no list that the kernel would take"); begin[2] = room - OWN_ROOM; }
+    if (le32((const u8 *)own)) { if (mine > (OWN_ROOM - 24) / 24 || !(number[2] = trust_module((const u8 *)own, 24 + 24 * (u64)mine))) return failed("our list", "no list that the kernel would take"); begin[2] = room - OWN_ROOM; }
     const u32 lists = number[2] ? 3 : 2;
     for (u32 i = 0; i < lists; i++) {
         if (i < 2 && trust_module((const u8 *)to + begin[i], 24 + 24 * (u64)number[i]) != number[i]) return failed(apples[i].name + 29, "was not copied right");
@@ -173,7 +173,9 @@ static int trust_lists(struct scratch *s, u8 *chosen, u8 *e, char *path, u32 n, 
         wle((u8 *)to + 4 + 4 * i, begin[i]);
     }
     wle((u8 *)to, lists); const u64 end = number[2] ? room : (place + 0x3fff) & ~0x3ffful; for (int i = 0; i < 8; i++) *(volatile u8 *)(told + 8 + i) = end >> 8 * i;
-    hex("[drive] programs that count as Apple's: ", number[0]); hex(" for macOS, ", number[1]); hex(" for the small system, ours ", number[2]); puts_("\n"); return 1;
+    hex("[drive] programs that count as Apple's: ", number[0]); hex(" for macOS, ", number[1]); hex(" for the small system, ours ", number[2]);
+    if (number[2]) { u32 sum = ~0u; for (u32 i = 0; i < 24 + 24 * number[2]; i++) __asm__("crc32b %w0, %w0, %w1" : "+r"(sum) : "r"(*(volatile u8 *)(own + i))); hex(", CRC-32 ", (u32)~sum); }
+    puts_("\n"); return 1;
 }
 
 /* A manifest for AppleVPBootPolicy, as Apple's loader leaves it: in /chosen/boot-object-manifests a name with eight bytes of address and eight of length, there the bare manifest (IM4M), not the file around it. Only these two are read from there: the local

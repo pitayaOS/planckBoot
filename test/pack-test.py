@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
-"""pack-test.py: pack.py makes a macos.img of a made-up kernel collection, a made-up loader and three made-up trees; the image is unpacked here as head.S does it, and what then lies in the memory is looked at. Then what pack.py has to refuse. And handoff.c, on the trees that come out.
+"""pack-test.py: pack.py makes a macos.img of a made-up kernel collection, a made-up loader and three made-up trees, each of one file and of several with placeholders; the image is unpacked here as head.S does it, and what then lies in the memory is looked at. Then what pack.py has to refuse. And handoff.c, on the trees that come out.
 With aarch64-none-elf-gcc or adtc in the PATH these are used (ADTC=<path>: where adtc is), otherwise Apple's clang and adt.py. With that compiler planckBoot itself is built, too. No instruction of head.S or of the loader is run here."""
 import hashlib, os, re, shutil, struct, subprocess, sys, zlib
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import adt
@@ -45,7 +45,7 @@ device-tree {{
         boot-object-manifests {{ name = "boot-object-manifests"; lpol = <0 0 0 0>; ibot = <0 0 0 0>; }};
     }};
     cpus {{ name = "cpus"; cpu0 {{ name = "cpu0"; state = "running"; reg = <0>; l2-cache-id = <0>; cluster-core-id = <0>; psci-entry-addr = <0 0>; timebase-frequency = <54000000>; fixed-frequency = <54000000>; }}; }};
-    arm-io {{ name = "arm-io"; rp1 {{ name = "rp1"; ethernet {{ name = "ethernet"; local-mac-address = [02 03 04 05 06 07]; }}; }}; }};
+    arm-io {{ name = "arm-io"; cyw43455 {{ name = "cyw43455"; local-mac-address = [02 08 08 08 08 08]; firmware = "f"/48; other = <9>; }}; bluetooth {{ name = "bluetooth"; local-bd-address = [08 08 08 08 08 02]; firmware = "f"/16; }}; rp1 {{ name = "rp1"; ethernet {{ name = "ethernet"; local-mac-address = [02 03 04 05 06 07]; }}; }}; }};
     pram {{ name = "pram"; reg = <0 0 0 0>; }};
 }};
 '''
@@ -61,7 +61,36 @@ def pack(out, **other):
     """pack.py, with these words in place of the usual ones; a list: all of them"""
     o = {"kernel": kernel, "loader": loader, **trees, "build": "99Z999", "time": "1700000000", "adtc": adtc, "cc": gcc, **other}
     r = subprocess.run([sys.executable, "-B", SOURCE + "/pack.py", *(w for k, v in o.items() for w in (f"--{k.replace('_', '-')}", v) if v is not None), f"{T}/{out}"], capture_output=True, text=True); return r.returncode, r.stdout, r.stderr
-if adtc != stand_in: subprocess.run([adtc, "-q", "-I", "dts", "-O", "adt", "-o", T + "/real", trees["macos"]], check=True); check("adt.py makes of a tree what adtc makes of it", adt.binary(tree("macos")) == open(T + "/real", "rb").read())
+
+# ---- the same trees as github.com/pitayaOS/DeviceTrees has them: of several files, with placeholders and four cores ----
+EVERY = {"dram-size": 8, "random-seed": 256, "nvram-proxy-data": 65536, "nvram-current-bank": 4, "unique-chip-id": 8, "utc-time": 8, "local-mac-address": 6}; APPROVED = {"boot-nonce": 8, "boot-manifest-hash": 48, "sfr-manifest-hash": 48}
+ASKED = {"recovery": {**EVERY, "boot-uuid": 37, "PiDisk": 16}, "update": {**EVERY, **APPROVED, "RAMDisk": 16},
+    "macos": {**EVERY, **APPROVED, "boot-uuid": 37, "TrustCache": 16, "lpol": 16, "apfs-preboot-uuid": 37, "boot-objects-path": 140, "root-snapshot-name": 85, "system-volume-auth-blob": 208, "base-system-volume-auth-blob": 208, "lp-nsih": 48, "lp-lpnh": 48, "lp-rpnh": 48, "lp-spih": 48, "lp-stng": 8, "lp-smb0": 4, "lp-smb1": 4, "lp-smb2": 4, "lp-hrlp": 1}}
+NUMBER = {"recovery": 'serial-number = placeholder("loader/serial-number/0x20"); ', "update": 'serial-number = ""/32; ', "macos": ""}
+for folder in ("boards", "parts"): os.makedirs(f"{T}/{folder}")
+write("parts/radio.dtsi", """// the pins, the firmware and the radio chip
+gpio { name = "gpio"; pin-layout = placeholder("loader/pin-layout/0x3"); };     /* c0 or d0 */
+firmware { name = "firmware"; other = <10>; supply-milliamps = placeholder("loader/supply-milliamps/0x4"); };
+cyw43455 { name = "cyw43455"; local-mac-address = placeholder("loader/wifi-mac-address/0x6"); firmware = placeholder("loader/wifi-firmware/0x30"); other = <9>; };
+bluetooth { name = "bluetooth"; local-bd-address = placeholder("loader/local-bd-address/0x6"); firmware = placeholder("loader/bluetooth-firmware/0x10"); };
+""")
+write("parts/cores.dtsi", 'cpus { name = "cpus";\n/include/ "four.dtsi"\n};\n')      # that one lies in the other folder, beside the .dts
+def four(speed): return "".join(f'cpu{n} {{ name = "cpu{n}"; state = "{"halted" if n else "running"}"; reg = <{n * 0x100}>; l2-cache-id = <{n}>; cluster-core-id = <{n}>; psci-entry-addr = placeholder("loader/psci-entry-addr/0x8"); timebase-frequency = <{speed[n]}>; fixed-frequency = <{speed[n]}>; own = <{n + 70}>; }};\n' for n in range(4))
+write("boards/four.dtsi", four([24000000, 54000000, 24000000, 54000000]))
+write("parts/three.dtsi", 'cpus { name = "cpus";\n/include/ "3.dtsi"\n};\n'); write("boards/3.dtsi", "".join(re.findall(r"cpu[023] \{.*?\};\s*", open(T + "/boards/four.dtsi").read(), re.S)))
+write("parts/wrong.dtsi", open(T + "/parts/radio.dtsi").read().replace('placeholder("loader/pin-layout/0x3")', '"d0x"'))
+def parted(stage, cores="cores", **change):
+    t = tree(stage)
+    for a, b in ((r"cyw43455 \{ name.*?\}; bluetooth \{ name.*?\}; ", '\n/include/ "../parts/radio.dtsi"\n'), (r"(?m)^    cpus \{.*$", f'/include/ "../parts/{cores}.dtsi"'), (r"reg = <0 0 0 0>", 'reg = placeholder("loader/pram/0x10")'), (r'(?=which = )', NUMBER[stage]),
+        *((rf"(?<=[ {{]){name} = [^;]*;", f'{name} = placeholder("loader/{name}/{size:#x}");') for name, size in ASKED[stage].items()), *change.get("change", {}).items()):
+        t, n = re.subn(a, lambda m: b, t)
+        if n != 1: sys.exit(f"the test's own tree: {n} times {a}")
+    return t
+parts = {s: write(f"boards/{s}.dts", parted(s)) for s in trees}
+if adtc != stand_in:
+    for name, path in (("a tree", trees["macos"]), ("one of several files, with placeholders,", parts["macos"])):
+        for by, out in ((adtc, "real"), (stand_in, "ours")): subprocess.run([by, "-q", "-I", "dts", "-O", "adt", "-i", os.path.dirname(path), "-o", f"{T}/{out}", path], check=True)
+        check(f"adt.py makes of {name} what adtc makes of it", open(T + "/ours", "rb").read() == open(T + "/real", "rb").read())
 code, said, error = pack("macos.img", add_first="one=1  two=2", add_macos="three=3"); check("pack.py makes an image", (code, error), (0, "")); image = open(T + "/macos.img", "rb").read() if not code else sys.exit(end())
 check("the same once more, byte for byte", pack("again.img", add_first="one=1 two=2", add_macos="three=3")[0] == 0 and open(T + "/again.img", "rb").read() == image)
 
@@ -80,27 +109,66 @@ check_all("the kernel's segments, and zeros behind what the file has of them", [
 A = arguments; top = up(A + 1152, 0x4000); virtual = lambda a: V - HEADER + a - BASE
 check("the boot arguments: version, bases, no size of the memory, the top", (there(A, 4), [number(A + i) for i in (8, 16, 24, 32)]), (b"\2\0\2\0", [V - HEADER, BASE, 0, top])); check("a screen, if the firmware has none", [number(A + 40 + 8 * i) for i in range(6)], [0x3F400000, 0, 7680, 1920, 1080, 32])
 line = there(A + 108, 1024).split(b"\0")[0].decode(); check("the arguments for all stages", f"all stages: {line}\n" in said and len(line) > 20); check("the table for planckBoot", there(A + 0x800, 8), b"PISTAGES"); table = [(number(A + 0x808 + 16 * i), number(A + 0x810 + 16 * i)) for i in range(3)]
-more = [there(A + 0x838 + 256 * i, 256).rstrip(b"\0").decode() for i in range(4)]; check("the arguments of each stage, with those that were added", ([f"\n{s}: {m}" in said for s, m in zip(("recovery", "update", "first", "macos"), more)], more[2], more[3].endswith(" three=3")), ([True] * 4, "one=1 two=2", True)); check("the build", there(A + 0xC38, 16), b"99Z999".ljust(16, b"\0"))
+more = [there(A + 0x838 + 256 * i, 256).rstrip(b"\0").decode() for i in range(4)]; check("the arguments of each stage, with those that were added", ([f"\n{s}: {m}" in said for s, m in zip(("recovery", "update", "first", "macos"), more)], more[2].endswith(" one=1 two=2"), more[3].endswith(" three=3")), ([True] * 4, True, True)); check("the build", there(A + 0xC38, 16), b"99Z999".ljust(16, b"\0"))
 check("the tree for the kernel is that of macOS", (number(A + 96), number(A + 104, 4)), (virtual(table[2][0]), table[2][1])); check("the page ends with zeros", there(A + 0xC48, top - A - 0xC48).strip(b"\0"), b"")
 made = {}
 for i, stage in enumerate(("recovery", "update", "macos")):
     start, size = table[i]; b = there(start, size); t, length = adt.read(b); made[stage] = b; c, m = t["chosen"], t["chosen/memory-map"]; check(f"{stage}: its own tree, whole, at a page", (start % 0x4000, length, t[""]["which"]), (0, size, stage.encode() + b"\0"))
     check(f"{stage}: nothing of a board is in it", [(k, len(v), v.strip(b"\0")) for k, v in (*((k, c[k]) for k in ("dram-size", "random-seed", "nvram-proxy-data", "nvram-current-bank", "unique-chip-id")), ("serial-number", t[""]["serial-number"]), ("local-mac-address", t["arm-io/rp1/ethernet"]["local-mac-address"]))],
         [("dram-size", 8, b""), ("random-seed", 256, b""), ("nvram-proxy-data", 65536, b""), ("nvram-current-bank", 4, b""), ("unique-chip-id", 8, b""), ("serial-number", 32, b""), ("local-mac-address", 6, b"")])
-    check(f"{stage}: only the room that this stage needs", (sorted(k for k in m if k in ("PiDisk", "RAMDisk", "TrustCache")), "boot-uuid" in c, "chosen/boot-object-manifests" in t), {"recovery": (["PiDisk"], True, False), "update": (["RAMDisk"], False, False), "macos": (["TrustCache"], True, True)}[stage])
+    check(f"{stage}: only the room that this stage needs", (sorted(k for k in m if k in ("PiDisk", "RAMDisk", "TrustCache")), "boot-uuid" in c, "chosen/boot-object-manifests" in t), {"recovery": (["PiDisk", "TrustCache"], True, False), "update": (["RAMDisk"], False, False), "macos": (["TrustCache"], True, True)}[stage])
     cores = [t[f"cpus/cpu{n}"] for n in range(4)]; check(f"{stage}: four cores, the counter at 24 MHz", ([(c_["state"], c_["reg"], c_["l2-cache-id"], c_["psci-entry-addr"], c_["timebase-frequency"], c_["fixed-frequency"]) for c_ in cores], len([p for p in t if p.startswith("cpus/")])), ([(b"halted\0" if n else b"running\0", u32(n * 0x100), u32(n), u64(LOADER + 0x30), u32(24000000), u32(24000000)) for n in range(4)], 4))
     check(f"{stage}: the time, the place of the last words, room for the bootloader's settings", (c["utc-time"], t["pram"]["reg"], t["chosen/bootloader"]), (u64(1700000000), u64(PRAM, BASE - PRAM), {"name": b"bootloader\0", "room": bytes(480)})); check(f"{stage}: the rest as it was", (m["other"], c["dram-base"], t[""]["compatible"]), (u32(7, 0, 8, 0), u32(0x40000000, 0), b"Made,Up\0Example\0"))
+z, none = struct.unpack("<2Q", adt.read(made["recovery"])[0]["chosen/memory-map"]["TrustCache"]); check("Recovery: a list of length 0, and a page of zeros where it would lie", (z % 0x4000, BASE < z < A, none, there(z, 0x4000).strip(b"\0"), any(s < z + 0x4000 and z < s + n_ for s, n_ in table)), (0, True, 0, b"", False))
+films = {s: write(f"films-{s}.dts", tree(s, change={"arm-io {": "arm-io { hevc { name = \"hevc\"; }; iommu-codec { name = \"iommu-codec\"; };"})) for s in ("recovery", "update", "macos")}
 t, _ = adt.read(made["macos"]); (a, n), (p, q) = struct.unpack("<2Q", t["chosen/memory-map"]["TrustCache"]), struct.unpack("<2Q", t["chosen/boot-object-manifests"]["lpol"]); used = [(place(v), place(v) + s) for _, v, s, _ in segments if s] + [(s, s + n_) for s, n_ in table] + [(A, top)]
 check("macOS: empty room for Apple's lists and the policy, where nothing else lies", (a % 0x4000, n, there(a, n).strip(b"\0"), p % 0x4000, q, there(p, q).strip(b"\0"), any(x < a + n and a < y or x < p + q and p < y for x, y in used), "ibot" in t["chosen/boot-object-manifests"]), (0, 0x100000, b"", 0, 0x4000, b"", False, False))
 
+# ---- a list of programs that are not Apple's ----
+def module(hashes, version=2): return struct.pack("<I", version) + b"made up list 001" + struct.pack("<I", len(hashes)) + b"".join(h + bytes([2, 0, 0, 0]) for h in hashes)
+def look_in(name):
+    b = open(f"{T}/{name}", "rb").read(); at = b.index(b"MACOSIMG"); n, _, _, args = struct.unpack_from("<2I2Q", b, at + 8); parts = sorted(struct.unpack_from("<4Q", b, at + 32 + 32 * i) for i in range(n))
+    def look(a, size): out = bytearray(size); [out.__setitem__(slice(max(a, to) - a, min(a + size, to + z) - a), b[s + max(a, to) - to:s + min(a + size, to + z) - to]) for to, s, z, _ in parts if to < a + size and a < to + z]; return bytes(out)
+    return look, [look(args + 0x838 + 256 * i, 256).rstrip(b"\0").decode() for i in range(4)], [adt.read(look(*struct.unpack("<2Q", look(args + 0x808 + 16 * i, 16))))[0] for i in range(3)]
+hashes = sorted(hashlib.sha256(bytes([i])).digest()[:20] for i in range(169)); code, said, error = pack("own.img", trust_cache=write("own", module(hashes))); look, words, its = look_in("own.img"); a, n = struct.unpack("<2Q", its[2]["chosen/memory-map"]["TrustCache"])
+check("a list of our own lies at the end of its room", (code, look(a, n - 4096).strip(b"\0"), look(a + n - 4096, 4096)), (0, b"", module(hashes).ljust(4096, b"\0")))
+check("with it the installed macOS checks signatures, the other stages do not", ["amfi" in w for w in words], [True, True, False, False]); check("without it no stage does", ["amfi" in w for w in more], [True] * 4)
+
+code = pack("films.img", **films)[0]; check("the film decoder is only in macOS's tree", (code, [[p for p in t if "hevc" in p or "iommu" in p] for t in look_in("films.img")[2]] if not code else None), (0, [[], [], ["arm-io/hevc", "arm-io/iommu-codec"]]))
+
+# ---- Wi-Fi and Bluetooth: room for planckBoot, if the tree has the nodes ----
+def its_trees(name):
+    b = open(f"{T}/{name}", "rb").read(); at = b.index(b"MACOSIMG"); n, _, _, args = struct.unpack_from("<2I2Q", b, at + 8); parts = sorted(struct.unpack_from("<4Q", b, at + 32 + 32 * i) for i in range(n))
+    def look(a, size): return b"".join(b[s + max(a, to) - to:s + min(a + size, to + z) - to] for to, s, z, _ in parts if to < a + size and a < to + z)
+    return [look(*struct.unpack("<2Q", look(args + 0x808 + 16 * i, 16))) for i in range(3)]
+check("nodes for Wi-Fi and Bluetooth: empty room, the rest as it was", [(t["arm-io/cyw43455"]["local-mac-address"], t["arm-io/cyw43455"]["firmware"], t["arm-io/cyw43455"]["other"], t["arm-io/bluetooth"]["local-bd-address"], t["arm-io/bluetooth"]["firmware"]) for t in (adt.read(b)[0] for b in made.values())], [(bytes(6), bytes(48), u32(9), bytes(6), bytes(16))] * 3)
+bare = {s: write(f"bare-{s}.dts", re.sub(r"cyw43455 \{ name.*?\}; bluetooth \{ name.*?\}; ", "", tree(s))) for s in trees}; code = pack("bare.img", **bare)[0]; check("trees without these nodes", (code, [[p for p in adt.read(b)[0] if "cyw" in p or "blue" in p] for b in its_trees("bare.img")] if not code else None), (0, [[], [], []]))
+
+# ---- trees of several files, with placeholders and four cores ----
+code, _, error = pack("parts.img", **parts); check("pack.py takes trees of several files, with placeholders", (code, error), (0, ""))
+for stage, b in zip(trees, its_trees("parts.img") if not code else ()):
+    left = []; t, _ = adt.read(b, left); want, _ = adt.read(made[stage]); check(f"{stage}: no placeholder is left", left, [])
+    check(f"{stage}: the four cores are the tree's own", [t[f"cpus/cpu{n}"].pop("own", None) for n in range(4)], [u32(70 + n) for n in range(4)])
+    check(f"{stage}: the chip's stepping waits for its letter; what planckBoot does not know is gone", (t.pop("arm-io/gpio"), t.pop("arm-io/firmware")), ({"name": b"gpio\0", "pin-layout": b"?0\0"}, {"name": b"firmware\0", "other": u32(10)}))
+    for own in want.values(): own.update({k: bytes(ASKED[stage][k]) for k in own if k in ASKED[stage] and k not in ("utc-time", "TrustCache", "lpol")})
+    for path, own in want.items():
+        for k in ("TrustCache", "lpol"):                                       # the places of both are the same in the two images
+            if k in own: check(f"{stage}: a place in memory for {k}", any(t[path][k]))
+    check(f"{stage}: all else is as in the tree of one file", t, want)
+
 # ---- what has to be refused, without an image ----
 def other(name, a, b): return write(name, tree("macos", change={a: b}))
+def part(name, a, b, stage="macos"): return write(f"boards/{name}.dts", parted(stage, change={a: b}))
+write("parts/slow.dtsi", 'cpus { name = "cpus"; ' + four([24000000, 24000000, 19200000, 24000000]) + "};\n")
 wrong = [("no Mach-O", {"kernel": write("k1", collection(magic=0xFEEDFACE)[0])}, "no kernel collection"), ("a kernel, but no collection", {"kernel": write("k2", collection(kind=2)[0])}, "no kernel collection"), ("a loader that is too large", {"loader": write("l1", bytes(0x70001))}, "larger than its place"), ("no build", {"build": ""}, "--build"), ("a build that is no build", {"build": "x" * 16}, "--build"),
-    ("too many arguments for a stage", {"add_first": "x" * 256}, "too many"), ("a counter of another speed", {"macos": other("t1", "timebase-frequency = <54000000>", "timebase-frequency = <24000000>")}, "timebase-frequency"), ("a tree with a serial number", {"macos": other("t2", 'which = "macos";', 'which = "macos"; serial-number = "0123456789abcdef"/32;')}, "serial number"),
+    ("too many arguments for a stage", {"add_first": "x" * 256}, "too many"), ("a counter of another speed", {"macos": other("t1", "timebase-frequency = <54000000>", "timebase-frequency = <19200000>")}, "cpus/cpu0/timebase-frequency"), ("the same in the third of four cores", {"macos": write("boards/slow.dts", parted("macos", cores="slow"))}, "cpus/cpu2/timebase-frequency"), ("a tree with a serial number", {"macos": other("t2", 'which = "macos";', 'which = "macos"; serial-number = "0123456789abcdef"/32;')}, "serial number"),
     ("a tree without the memory map", {"macos": other("t3", 'name = "memory-map";', 'name = "memory-maq";')}, "memory-map"), ("no room for the time", {"macos": other("t4", "utc-time = <0 0>;", "")}, "utc-time"), ("a value of another length", {"recovery": other("t6", "PiDisk = <1 0 2 0>", "PiDisk = <1 0>")}, "PiDisk"), ("no room for the approval in the second stage", {"update": write("t7", tree("update", change={'boot-manifest-hash = "m"/48;': ""}))}, "chosen/boot-manifest-hash has nothing where 48"), ("too few random numbers", {"recovery": write("t8", tree("recovery", change={'"not random"/256': '"not random"/16'}))}, "chosen/random-seed has 16 bytes where 256"),
-    ("no room for the policy's values", {"macos": other("t9", 'lp-hrlp = ""/1;', "")}, "chosen/asmb/lp-hrlp"), ("a tree of several files", {"macos": other("t10", "/dts-v1/;", '/dts-v1/;\n/include/ "x.dtsi"')}, "/include/"), ("a placeholder", {"macos": other("t11", "dram-size = <0xc0000000 0x1>", 'dram-size = placeholder("x")')}, "placeholder"), ("no tree", {"update": T + "/none"}, "none"), ("no tree for macOS", {"macos": None}, "--macos")]
+    ("no room for the policy's values", {"macos": other("t9", 'lp-hrlp = ""/1;', "")}, "chosen/asmb/lp-hrlp"), ("a tree that lacks one of its files", {"macos": part("p1", "radio.dtsi", "none.dtsi")}, "none.dtsi"), ("no room for the files' places", {"update": write("t13", tree("update", change={'firmware = "f"/48': 'firmware = "f"/32'}))}, "firmware"), ("a placeholder that nobody fills in", {"macos": part("p2", "other = <7 0 8 0>", 'other = placeholder("loader/other/0x10")')}, "p2.dts: nothing fills in chosen/memory-map/other"), ("one for what planckBoot only reads", {"macos": part("p3", "dram-base = <0x40000000 0>", 'dram-base = placeholder("loader/dram-base/0x8")')}, "nothing fills in chosen/dram-base"),
+    ("one that Recovery's start does not fill in", {"recovery": part("p4", "boot-nonce = <1 2>", 'boot-nonce = placeholder("loader/boot-nonce/0x8")', "recovery")}, "nothing fills in chosen/boot-nonce"), ("a placeholder of another size", {"macos": part("p5", "loader/dram-size/0x8", "loader/dram-size/0x4")}, "chosen/dram-size has 4 bytes where 8"), ("a placeholder without a size", {"macos": part("p6", "loader/dram-size/0x8", "x")}, "chosen/dram-size has nothing where 8"), ("a list that is out of order", {"trust_cache": write("o1", module(hashes[::-1]))}, "no trust cache"), ("one with too many programs", {"trust_cache": write("o2", module(sorted(hashlib.sha256(bytes([i, 1])).digest()[:20] for i in range(170))))}, "no trust cache"), ("an empty one", {"trust_cache": write("o3", module([]))}, "no trust cache"), ("one of another version", {"trust_cache": write("o4", module(hashes, 1))}, "no trust cache"), ("one that is cut off", {"trust_cache": write("o5", module(hashes)[:-1])}, "no trust cache"),
+    ("three cores", {"macos": write("boards/c3.dts", parted("macos", "three"))}, "cpus has to have cpu0 alone, or cpu0 to cpu3"), ("a stepping of another length", {"macos": part("p7", "radio.dtsi", "wrong.dtsi")}, "arm-io/gpio/pin-layout"),
+    ("no tree", {"update": T + "/none"}, "none"), ("no tree for macOS", {"macos": None}, "--macos")]
 def refuse(w): out = f"wrong {w[0]}.img"; code, said, error = pack(out, **w[1]); return w[0], (code != 0, w[2] in error, os.path.exists(f"{T}/{out}")), (True, True, False)
-check_all("what pack.py has to refuse, with the reason and without an image", all_of(refuse, wrong)); fits = pack("fits.img", loader=write("l2", bytes(0x70000)), add_first="x" * 255)[0]; check("a loader and arguments that just fit", fits, 0)
+check_all("what pack.py has to refuse, with the reason and without an image", all_of(refuse, wrong)); fits = pack("fits.img", loader=write("l2", bytes(0x70000)), add_first="x" * 255, trust_cache=f"{T}/own")[0]; check("a loader and arguments that just fit", fits, 0)
 
 # ---- the bootloader's settings, from the firmware's tree into Apple's ----
 program = build("handoff-test", "handoff-test.c"); K = "chosen/bootloader"; FIVE = {"name": b"bootloader\0", "boot-mode": bytes([0, 0, 0, 6]), "partition": bytes([0, 0, 0, 2]), "build-timestamp": struct.pack(">I", 1700000000), "update-timestamp": struct.pack(">I", 1700000001), "version": b"made up\0"}

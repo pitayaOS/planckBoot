@@ -10,7 +10,7 @@ If it cannot go on, it says why on the screen and on the serial line. It only re
 - an NVMe drive with sectors of 512 bytes
 - a W25Q128 flash chip on the header, for the settings that a Mac keeps in such a chip
 - a kernel collection: [XNU for the Raspberry Pi 5](https://github.com/pitayaOS/xnu), the drivers ([BroadcomBCM2712](https://github.com/pitayaOS/BroadcomBCM2712), [RP1](https://github.com/pitayaOS/RP1)) and Apple's extensions
-- [device trees](https://github.com/pitayaOS/DeviceTrees) and Apple's Recovery
+- [DeviceTrees](https://github.com/pitayaOS/DeviceTrees), in the folder beside this one, and Apple's Recovery
 
 Nothing of Apple's is in this repository.
 
@@ -21,7 +21,9 @@ You need a Mac, Python 3, [adtc](https://github.com/pitayaOS/adtc) and `aarch64-
 ```
 ./build.sh build/launch.bin
 ./pack.py --kernel <kernel collection> --loader build/launch.bin \
-          --recovery recovery.dts --update update.dts --macos macos.dts \
+          --recovery ../DeviceTrees/raspberrypi/rpi5-macos-recovery.dts \
+          --update ../DeviceTrees/raspberrypi/rpi5-macos-update.dts \
+          --macos ../DeviceTrees/raspberrypi/rpi5-macos.dts \
           --build 25G450 build/macos.img
 ```
 

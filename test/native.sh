@@ -47,6 +47,25 @@ height=100 none
 without=stride none
 E
 [ "$(tree seed=a > /dev/null; SHOW=1 "$T/b" "$T/tree")" != "$(tree seed=b > /dev/null; SHOW=1 "$T/b" "$T/tree")" ] && echo "right: other random numbers of the firmware, other ones for the kernel" || { echo "WRONG: the firmware's random numbers do not count"; bad=1; }
+# the radio chip's addresses: by the aliases, never by a name alone
+radio() { RADIO=1 tree "$@"; }; W=020304050608 B=090504030201
+is "the radio's addresses" "$(radio)" "wifi $W bluetooth $B"; is "Bluetooth's lowest byte may be odd" "$(radio bluetooth=010000000000)" "wifi $W bluetooth 010000000000"
+is "nobody has filled them in" "$(radio wifi=000000000000 bluetooth=000000000000)" "wifi none bluetooth none"; is "an address for everybody" "$(radio wifi=ffffffffffff)" "wifi none bluetooth $B"; is "a group's address" "$(radio wifi=030000000001)" "wifi none bluetooth $B"
+is "no aliases" "$(radio without=aliases)" "wifi none bluetooth none"; is "only one of them" "$(radio without=wifi0)" "wifi none bluetooth $B"; is "no such property" "$(radio without=local-bd-address)" "wifi $W bluetooth none"; is "of another length" "$(radio long=local-bd-address)" "wifi $W bluetooth none"
+while IFS='|' read -r what path want; do is "an alias that leads $what" "$(radio "wifi-path=$path")" "wifi $want bluetooth $B"; done <<'E'
+to another node of that name|/axi/mmc@1000000/wifi@1|707172737475
+to one nearer the root|/mmc@1100000/wifi@1|606162636465
+to the root's own|/wifi@1|505152535455
+nowhere|/axi/mmc@1200000/wifi@1|none
+to a beginning of a name|/axi/mmc@1100000/wifi@|none
+to a longer name|/axi/mmc@1100000/wifi@10|none
+to the node above|/axi/mmc@1100000|none
+to the root|/|none
+to an empty name|/axi//wifi@1|none
+with no stroke in front|axi/mmc@1100000/wifi@1|none
+with a stroke behind|/axi/mmc@1100000/wifi@1/|020304050608
+E
+is "a path of 200 letters" "$(radio "wifi-path=/$(printf 'x%.0s' $(seq 199))")" "wifi none bluetooth $B"
 python3 -B "$H/fdt.py" "$T/tree" end=0x200000000; one() { HARM=$1 "$T/b" "$T/tree" > "$T/o$1" 2>&1 && ! grep -q BAD "$T/o$1" || { echo "WRONG: damaged tree, seed $1"; head -5 "$T/o$1"; return 1; }; }; harm "damaged trees, no bad access" 600 one
 
 # ---- the screen ----

@@ -38,6 +38,46 @@ char board_stepping(const u8 *t, u32 room)
     return c ? 'c' : d ? 'd' : 0;
 }
 
+/* A property of the node at an exact path, as an alias names it, read with the same care as in fdt_value(). `good`: how many nodes of the path, from the root on, are those around this place */
+static const u8 *at_path(const u8 *t, u32 room, const char *path, const char *want, u32 most, u32 *length)
+{
+    if (room < 40 || be32(t) != 0xd00dfeed || path[0] != '/' || !path[1]) return 0;
+    const u32 total = be32(t + 4), nodes = be32(t + 8), names = be32(t + 12), names_size = be32(t + 32), nodes_size = be32(t + 36);
+    if (total > room || nodes % 4 || nodes > total || nodes_size > total - nodes || names > total || names_size > total - names) return 0;
+    int depth = -1, good = 0; const char *next = path + 1;                      /* next: the name that the node below the last good one must have */
+    for (u32 at = nodes, end = nodes + nodes_size; end - at >= 4;) {
+        const u32 what = be32(t + at); at += 4;
+        if (what == 4) continue;
+        if (what == 1) {
+            u32 n = 0, k = 0; while (n < end - at && t[at + n]) n++;
+            if (n == end - at || ((n + 4) & ~3u) > end - at || depth > 60) return 0;
+            depth++; while (k < n && next[k] && next[k] != '/' && t[at + k] == (u8)next[k]) k++;
+            if (depth && good == depth - 1 && *next && k == n && (!next[k] || next[k] == '/')) { good = depth; next += k; if (*next) next++; }
+            at += (n + 4) & ~3u;
+        } else if (what == 2) {
+            if (depth < 0) return 0;
+            if (good == depth && depth) return 0;                               /* the path leads here, and what is wanted was not in it */
+            depth--;
+        } else if (what == 3) {
+            if (depth < 0 || end - at < 8) return 0;
+            const u32 size = be32(t + at), name = be32(t + at + 4); at += 8; u32 k = 0;
+            if (size > end - at || ((size + 3) & ~3u) > end - at || name >= names_size) return 0;
+            while (name + k < names_size && want[k] && t[names + name + k] == (u8)want[k]) k++;
+            if (!*next && good == depth && !want[k] && name + k < names_size && !t[names + name + k] && size <= most) { *length = size; return t + at; }
+            at += (size + 3) & ~3u;
+        } else return 0;
+    }
+    return 0;
+}
+int board_radio(const u8 *t, u32 room, const char *alias, const char *name, u8 out[6])
+{
+    u32 n = 0, any = 0, all = 0xff; const u8 *v = fdt_value(t, room, "aliases", alias, 128, &n); if (!v || n < 3) return 0;
+    char path[128]; for (u32 i = 0; i < n; i++) { path[i] = v[i]; if (!v[i] != (i == n - 1)) return 0; }
+    if (!(v = at_path(t, room, path, name, 6, &n)) || n != 6) return 0;
+    for (int i = 0; i < 6; i++) { any |= out[i] = v[i]; all &= v[i]; }
+    return any && all != 0xff && !(name[6] == 'm' && (v[0] & 1));               /* local-mac-address: the lowest bit of the first byte stands for a group; local-bd-address has its lowest byte first */
+}
+
 u32 board_starts(const u8 *t, u32 room) { const u32 v = cell(t, room, "bootloader", "count"); return v < 256 ? v : 0; }
 
 int board_seed(const u32 *words, u32 count, const u8 *t, u32 room, u64 time, u8 out[256])

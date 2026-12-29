@@ -21,12 +21,14 @@ A W25Q128 (3.3 V, JEDEC identity `EF4018`) on the header's SPI0: pins 19 (MOSI),
 
 ## Building
 
-Recovery is a raw disk image, taken out of Apple's installer. There are three device trees: for Recovery, the installer's second stage and macOS.
+Recovery is a raw disk image, taken out of Apple's installer. The three device trees, for Recovery, the installer's second stage and macOS, are in [DeviceTrees](https://github.com/pitayaOS/DeviceTrees).
 
 ```
 ./build.sh build/launch.bin
 ./pack.py --kernel <kernel collection> --loader build/launch.bin \
-          --recovery recovery.dts --update update.dts --macos macos.dts \
+          --recovery ../DeviceTrees/raspberrypi/rpi5-macos-recovery.dts \
+          --update ../DeviceTrees/raspberrypi/rpi5-macos-update.dts \
+          --macos ../DeviceTrees/raspberrypi/rpi5-macos.dts \
           --build 25G450 build/macos.img
 ```
 
@@ -67,31 +69,30 @@ The serial line is on the header, pins 8 and 10, at 115200 baud.
 
 ## Device trees
 
-The form is Apple's, as in [DeviceTrees](https://github.com/pitayaOS/DeviceTrees). `pack.py` wants each tree as one text without `/include/`, `placeholder(...)` and `serial-number`, with one core, `cpus/cpu0`, and there 54 MHz as `timebase-frequency` and `fixed-frequency`; it adds the other three cores. planckBoot fills these values in at each start, so there has to be room for them (sizes in bytes):
+The trees in [DeviceTrees](https://github.com/pitayaOS/DeviceTrees) fit as they are. For a tree of your own:
 
-| Tree | Node | Properties |
-|---|---|---|
-| all three | `chosen` | `dram-base` 8, `dram-size` 8, `random-seed` 256, `nvram-proxy-data` 65536, `nvram-current-bank` 4, `unique-chip-id` 8, `utc-time` 8 |
-| | `arm-io/rp1/ethernet` | `local-mac-address` 6 |
-| | `pram` | `reg` 16 |
-| Recovery, macOS | `chosen` | `boot-uuid` 37 |
-| Recovery | `chosen/memory-map` | `PiDisk` 16 |
-| second stage | `chosen/memory-map` | `RAMDisk` 16 |
-| second stage, macOS | `chosen` | `boot-nonce` 8, `boot-manifest-hash` 48 |
-| | `chosen/secure-boot-hashes` | `sfr-manifest-hash` 48 |
-| macOS | `chosen` | `apfs-preboot-uuid` 37, `boot-objects-path` 140, `root-snapshot-name` 85 |
-| | `chosen/secure-boot-hashes` | `system-volume-auth-blob` 208, `base-system-volume-auth-blob` 208 |
-| | `chosen/asmb` | `lp-nsih`, `lp-lpnh`, `lp-rpnh`, `lp-spih` 48 each, `lp-stng` 8, `lp-smb0`, `lp-smb1`, `lp-smb2` 4 each, `lp-hrlp` 1 |
-| | `chosen/memory-map` | `TrustCache` 16 |
-| | `chosen/boot-object-manifests` | `lpol` 16 |
+- What belongs to one board or one start is a placeholder, such as `placeholder("loader/dram-size/0x8")`, or zeros of that length. If something is missing, has another length, or is a placeholder that nobody fills in, `pack.py` stops and names it. It also refuses a serial number.
+- It has the node `cpus/cpu0` alone, and `pack.py` adds the other three cores, or all four. Their clock (`timebase-frequency`, `fixed-frequency`) is 24 or 54 MHz; macOS gets 24.
+- Wi-Fi needs the node `arm-io/cyw43455`, and Bluetooth `arm-io/bluetooth`.
+- The nodes of the film decoder, `arm-io/hevc` and `arm-io/iommu-codec`, go only into macOS's tree.
+- A node `vram` at the root is memory for pictures, only with the [display driver](https://github.com/pitayaOS/BroadcomBCM2712) in the collection. The last four of the 12 bytes of its `reg` are its size, 64 MiB or more and a multiple of 16 KiB; planckBoot puts it at the end of the memory, or takes the node out on a BCM2712 before stepping D0. 256 MiB hold the pictures of a 4K screen.
 
 ## Security
 
-- **macOS does not check programs' signatures.** `pack.py` gives every stage `amfi_get_out_of_my_way=1 amfi_allow_any_signature=1`, because the drivers for the Raspberry Pi are not signed by Apple. You can change this in `COMMON` in `pack.py`.
+- **Programs' signatures.** Some programs for the Raspberry Pi, such as the graphics files, are not signed by Apple. Give `pack.py` a list of them, `--trust-cache=<file>` (a trust cache of version 2, up to 169 programs), and the installed macOS checks signatures as on a Mac and trusts these programs too. Without a list it checks none. Recovery and the installer never do.
 - **There is no secure boot and no Secure Enclave.** Whoever can write to the drive decides what starts. planckBoot checks that Apple's files belong together, but no signatures.
 - **The machine's number.** Apple's servers approve an installation for a machine's number (ECID). A Pi has none, so planckBoot makes one from the board's serial number. It is always the same for a board.
 - **What the machine calls itself** is in the device tree. Apple's installer needs a machine that it knows, such as its virtual Mac, `VirtualMac2,1`.
 - **The local policy** that Apple's installer leaves on the drive is handed to macOS, as on a Mac.
+
+## Wi-Fi and Bluetooth
+
+These files of the radio chip go into the root folder of `FIRMWARE`, beside `macos.img`. Raspberry Pi OS has them in `/lib/firmware/brcm`; some are links there, so copy them with `cp -L`.
+
+- Wi-Fi: `brcmfmac43455-sdio.bin`, `brcmfmac43455-sdio.clm_blob` and `brcmfmac43455-sdio.txt`
+- Bluetooth: `BCM4345C0.hcd`
+
+If one is missing, macOS starts without Wi-Fi or without Bluetooth, and the serial line says so.
 
 ## Tests
 

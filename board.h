@@ -14,4 +14,6 @@ u32 board_starts(const u8 *fdt, u32 room);                                      
 /* 256 bytes that nobody can foretell, for the kernel's random numbers: from the chip's own generator (`words`, so many as it gave), what the firmware hands on for this purpose, and the time. Each 32 of them are a SHA-256 over all of that.
  * Answers how many of the two sources there were: 0, nothing may be started with them. Never printed */
 int board_seed(const u32 *words, u32 count, const u8 *fdt, u32 room, u64 time, u8 out[256]);
+/* The address of the board's radio chip, 6 bytes: the property `name` of the node to which `alias` leads ("wifi0", "bluetooth"). 1: it is there; 0: it is not, or it is no device's. Never printed */
+int board_radio(const u8 *fdt, u32 room, const char *alias, const char *name, u8 out[6]);
 #endif

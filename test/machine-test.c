@@ -29,7 +29,7 @@ int main(int argc, char **argv)
     struct disk d = { pull, &fd }; const char *name = "PLANCK  TXT"; const int copy = !strcmp(argv[1], "copy"); u32 room = 4096;
     if (copy) { if (argc != 6) return 2; name = argv[3]; room = atoi(argv[4]); }
     u8 *t = malloc(room ? room : 1);                                            /* exactly so much: a byte written behind it is seen */
-    n = fat_file(d, 0, name, t, room, block);
+    n = fat_file(d, 0, getenv("PART") ? strtoul(getenv("PART"), 0, 0) : (u64)lseek(fd, 0, SEEK_END), name, t, room, block);
     if (n < 0) puts(said(n));
     else { if (copy) { FILE *f = fopen(argv[5], "wb"); fwrite(t, 1, n, f); fclose(f); } printf("%d bytes\n", n); }
     free(t); return 0;

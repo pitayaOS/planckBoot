@@ -30,9 +30,12 @@ if turn == "first":
     for n in (0, 1, 4095, 4096, 4097, 100000): both(f"sizes/{n}", data(f"size {n}", n))
     both("Folder With Capitals/A long name with blanks and Capitals.TXT", b"capitals\n"); both("a/b/c/d/e/f/g/h/i/deep", b"deep\n"); both("a/b/c/deep", b"not so deep\n"); both("x" * 255, b"the longest name\n")
     for i in range(3000): both(f"many/file number {i}", b"%d\n" % i)
-    big, other = (open(there(p), "wb", 0) for p in ("large", "other")); b = data("large", 24 << 20); open(f"{want}/large", "wb").write(b)      # by turns, so that it lies in many pieces
-    for i in range(0, len(b), 65536): big.write(b[i:i + 65536]); os.fsync(big.fileno()); other.write(b"x" * 8192); os.fsync(other.fileno())
-    big.close(); other.close(); os.unlink(there("other"))
+    b = data("large", 24 << 20); open(f"{want}/large", "wb").write(b); open(there("large"), "wb").write(b)      # every second part of a file that shares its blocks with another is written once more: macOS has to put each at a new place, so the file lies in many pieces
+    subprocess.run(["cp", "-c", there("large"), there("other")], check=True)
+    with open(there("large"), "r+b", 0) as big:
+        for i in range(0, len(b), 131072): big.seek(i); big.write(b[i:i + 65536])
+        os.fsync(big.fileno())
+    os.unlink(there("other"))
     for f in (volume, want):                    # holes: at the beginning, in the middle, at the end
         with open(f"{f}/holes", "wb") as g: g.seek(1 << 20); g.write(b"one"); g.seek(5 << 20); g.write(b"two"); g.truncate(9 << 20)
         with open(f"{f}/nothing but a hole", "wb") as g: g.truncate(3 << 20)

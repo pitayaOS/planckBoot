@@ -52,6 +52,8 @@ int main(int argc, char **argv)
     struct board_screen s = { 0, 0, 0, 0 }; u8 a[256], b[256], serial[33] = { 0 }, address[6] = { 0 }; u32 w[64], x = 1; for (int i = 0; i < 64; i++) w[i] = rest(&x);
     const int there = board_screen(t, size, &s), one = board_seed(w, 0, t, size, 5, a), two = board_seed(w, 64, t, size, 5, b); int same = !memcmp(a, b, 256), again, twice = 0;
     board_seed(w, 64, t, size, 6, a); same |= !memcmp(a, b, 256); board_seed(w, 64, t, size, 5, a); again = !memcmp(a, b, 256); for (int i = 0; i < 8; i++) for (int k = 0; k < i; k++) twice |= !memcmp(b + 32 * i, b + 32 * k, 32);
+    u8 r[2][6]; const int radio[2] = { board_radio(t, size, "wifi0", "local-mac-address", r[0]), board_radio(t, size, "bluetooth", "local-bd-address", r[1]) };
+    if (getenv("RADIO")) { for (int k = 0; k < 2; k++) { printf(k ? " bluetooth " : "wifi "); if (!radio[k]) printf("none"); else for (int i = 0; i < 6; i++) printf("%02x", r[k][i]); } puts(""); free(t); return 0; }
     const char step = board_stepping(t, size); const int letters = board_serial(t, size, serial), line = board_address(t, size, address);
     printf("memory %lx screen ", board_memory(t, size)); if (there) printf("%lx %u %u %u", s.at, s.width, s.height, s.stride); else printf("none");
     printf(" stepping %c starts %u serial %s address ", step ? step : '-', board_starts(t, size), letters > 0 ? (char *)serial : "none"); if (line) printf("none"); else for (int i = 0; i < 6; i++) printf("%02x", address[i]);

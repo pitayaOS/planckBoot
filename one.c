@@ -71,7 +71,7 @@ static int there(struct disk d, const char *volume, u32 role, const u8 *group)
 static int config(struct disk d)
 {
     u8 text[1024]; const u64 start = gpt_find(d, gpt_efi, 0, my.s->queues + 5 * BLOCK); if (!start) return failed("drive", "its partition table is damaged or has no partition FIRMWARE");
-    const int n = fat_file(d, start, "PLANCK  TXT", text, sizeof text, my.s->queues + 5 * BLOCK);
+    const int n = fat_file(d, start, gpt_bytes, "PLANCK  TXT", text, sizeof text, my.s->queues + 5 * BLOCK);
     if (n < 0) return failed("planck.txt", n == FAT_NO_FILE ? "is not on FIRMWARE" : n == FAT_READ ? "the drive did not read" : n == FAT_TOO_LONG ? "is longer than 1024 bytes" : "FIRMWARE is damaged or not FAT32");
     const int c = stage_config(text, n);
     return c == 1 ? 1 : failed("planck.txt", c == 2 ? "says that a partition is in place of the flash chip, which this loader cannot do yet" : "needs one line settings=chip, and besides it only lines with #");
@@ -126,6 +126,42 @@ static int second(struct disk d, const struct table *t, u8 *chosen, u8 *map, u64
     my.final = 1; return failed("macOS", "Apple's installer has fetched another build than this drive's drivers are for. A newer image is needed");
 }
 
+/* Wi-Fi and Bluetooth: the radio chip keeps no firmware, its driver brings it. The files lie on FIRMWARE, go behind what is there in memory, and the tree says where; the addresses are the board's. If a file or the address is missing, the node goes away and no driver starts for it. Never an address on the serial line. The tree's new end */
+static u8 *wireless(struct disk d, u8 *tree, u8 *e, u64 *top)
+{
+    static const struct { const char *node, *address, *alias, *without; struct { const char *name; u32 most; } files[4]; } radio[] = {
+        { "cyw43455", "local-mac-address", "wifi0", "without Wi-Fi", { { "brcmfmac43455-sdio.bin", 4 << 20 }, { "brcmfmac43455-sdio.clm_blob", 1 << 20 }, { "brcmfmac43455-sdio.txt", 64 << 10 }, { 0, 0 } } },
+        { "bluetooth", "local-bd-address", "bluetooth", "without Bluetooth", { { "BCM4345C0.hcd", 256 << 10 }, { 0, 0 } } } };
+    const u32 lost = my.lost;                                                   /* a file that does not read costs its radio, not the start */
+    for (u32 i = 0; i < sizeof radio / sizeof *radio; i++) {
+        u8 *const io = child(tree, e, "arm-io"), *const node = io ? child(io, e, radio[i].node) : 0; if (!node) continue;
+        u32 count = 0; while (radio[i].files[count].name) count++;
+        u8 *const to = value(node, radio[i].address, 6), *const places = value(node, "firmware", 16 * count); u8 address[6]; u64 at = *top; u32 k = 0; const char *why = 0;
+        if (!to || !places) why = "no room in the tree"; else if (!board_radio(my.board, FDT_MAX, radio[i].alias, radio[i].address, address)) why = "the firmware names no address for it";
+        const u64 start = why ? 0 : gpt_find(d, gpt_efi, 0, my.s->queues + 5 * BLOCK), room = gpt_bytes; if (!why && !start) why = "the partition table was not read";
+        for (; !why && k < count; k++) {
+            const int n = at + radio[i].files[k].most > SCRATCH_AT ? FAT_TOO_LONG : fat_file(d, start, room, radio[i].files[k].name, (u8 *)at, radio[i].files[k].most, my.s->queues + 5 * BLOCK);
+            if (n <= 0) { why = n == FAT_NO_FILE ? "is not on FIRMWARE" : n == FAT_TOO_LONG ? "is too large" : n == 0 ? "is empty" : "was not read"; puts_("[radio] "); puts_(radio[i].files[k].name); puts_(" "); break; }
+            u32 sum = ~0u; for (int b = 0; b < n; b++) __asm__("crc32b %w0, %w0, %w1" : "+r"(sum) : "r"(*(volatile u8 *)(at + b)));
+            put64(places + 16 * k, at); put64(places + 16 * k + 8, n); puts_("[radio] "); puts_(radio[i].files[k].name); hex(": bytes ", n); hex(", CRC-32 ", (u32)~sum); puts_("\n"); at = (at + n + 0x3fff) & ~0x3ffful;
+        }
+        if (why) { if (k == 0 && (!to || !places || !start)) puts_("[radio] "); puts_(why); puts_(": "); puts_(radio[i].without); puts_("\n"); e = without(io, radio[i].node, e); continue; }
+        write(to, address, 6); *top = at;
+    }
+    my.lost = lost; return e;
+}
+
+/* A node vram at the root of the tree: memory in which pictures for the screen lie in one piece, for the display's driver. Its size is the tree's; its place is the end of the memory, which planckBoot fills in. Only on a chip of the stepping D0, whose display can show pictures from there. Answers where the kernel's own memory ends */
+static u64 pictures(u8 *tree, u8 **e)
+{
+    u8 *const node = child(tree, *e, "vram"), *const reg = node ? value(node, "reg", 12) : 0; const u32 size = reg ? le32(reg + 8) : 0; if (!node) return my.end;
+    const char *const why = board_stepping(my.board, FDT_MAX) != 'd' ? "this chip's display cannot use it" : size < 64u << 20 || size % 0x4000 || size > (my.end - (1ul << 30)) / 4 ? "its size is not possible here" : 0;
+    if (why) { *e = without(tree, "vram", *e); puts_("[board] vram: left out, "); puts_(why); puts_("\n"); return my.end; }
+    put64(reg, my.end - size); hex("[board] vram at ", my.end - size); hex(" bytes ", size); puts_("\n"); return my.end - size;
+}
+/* Nobody shall see the pictures of the last start */
+static void wipe(u64 from, u64 to) { for (; from < to; from += 32) __asm__ volatile("stp xzr, xzr, [%0]\n stp xzr, xzr, [%0, #16]" :: "r"(from) : "memory"); }
+
 static int attempt(struct disk d, u64 fdt, u64 args, int kind)
 {
     const u64 virt = *(volatile u64 *)(args + 8), phys = *(volatile u64 *)(args + 16); const struct table *const t = (const struct table *)(args + TABLE); const int which = kind == STAGE_RECOVERY ? 0 : kind == STAGE_UPDATE ? 1 : 2;
@@ -136,11 +172,12 @@ static int attempt(struct disk d, u64 fdt, u64 args, int kind)
     if (t->more[kind][0] && !argument(line, t->more[kind])) return 0;
 
     if (!serial(fdt, tree, e)) return 0;
+    e = wireless(d, tree, e, &top); const u64 end = pictures(tree, &e); if (!(chosen = child(tree, e, "chosen")) || !(map = child(chosen, e, "memory-map"))) return failed("tree", "not whole");     /* they may have moved */
     const u64 id = machine_own_id(value(tree, "serial-number", 32)); puts_("[board] unique-chip-id: of the serial number\n");
     if (!(v = value(chosen, "unique-chip-id", 8))) return failed("tree", "no room for unique-chip-id");
     put64(v, id); zero |= !le64(v);
     const u8 *const first = value(chosen, "dram-base", 8); if (!first || !(v = value(chosen, "dram-size", 8))) return failed("tree", "no room for the size of the memory");
-    put64(v, my.end - le64(first)); *(volatile u64 *)(args + 24) = my.end - phys; *(volatile u64 *)(args + 1144) = my.end;
+    put64(v, my.end - le64(first)); *(volatile u64 *)(args + 24) = end - phys; *(volatile u64 *)(args + 1144) = my.end;
     if (!(v = value(chosen, "random-seed", 256))) return failed("tree", "no room for the random numbers");
     write(v, my.seed, 256); u32 any = 0; for (int i = 0; i < 256; i++) any |= v[i]; zero |= !any;
     const char step = board_stepping(my.board, FDT_MAX);
@@ -155,7 +192,7 @@ static int attempt(struct disk d, u64 fdt, u64 args, int kind)
         if (!settings(chosen, line, my.s->bank, e, command)) return 0;
         if (!(kind == STAGE_UPDATE ? second(d, t, chosen, map, &top, id) : macos(d, my.s, (u64)my.s + SCRATCH_ROOM, line, chosen, &e, id))) return 0;
     }
-    *(volatile u64 *)(args + 32) = top; R32(args + 104) = e - tree; return 1;
+    wipe(end, my.end); *(volatile u64 *)(args + 32) = top; R32(args + 104) = e - tree; return 1;
 }
 
 /* The contents that the kernel gets. For Recovery: those in force, if a macOS that they name is on this drive; else none, as on a new machine */
@@ -193,7 +230,7 @@ void handoff(u64 fdt, u64 args)
     my.top = *(volatile u64 *)(args + 32); my.line = 0; while (my.line < 1023 && line[my.line]) my.line++;
     if (my.end < 1ull << 32) { (void)failed("memory", my.end ? "this board has less than the 4 GB that are needed" : "the board's firmware does not say how much there is"); stop(my.end ? "This cannot be mended." : ANEW); }
     if (r) { u64 *const video = (u64 *)(args + 40); const u64 told[6] = { screen.at, 0, screen.stride, screen.width, screen.height, 32 }; for (int i = 0; i < 6; i++) ((volatile u64 *)video)[i] = told[i]; }
-    puts_(r ? "[board] screen: from the firmware" : "[board] screen: the firmware has none, the image's own is taken"); hex(", memory to ", my.end); const u32 count = board_starts(my.board, FDT_MAX); hex(", starts since the power came on: ", count); puts_(count ? "\n" : " (the firmware does not count)\n");
+    puts_(r ? "[board] screen: from the firmware" : "[board] screen: the firmware has none, the image's own is taken"); hex(", memory to ", my.end); const char step = board_stepping(my.board, FDT_MAX); puts_(step == 'd' ? ", stepping D0" : step == 'c' ? ", stepping C1" : ", stepping not known"); const u32 count = board_starts(my.board, FDT_MAX); hex(", starts since the power came on: ", count); puts_(count ? "\n" : " (the firmware does not count)\n");
     if (!board_seed(words, generator(words), my.board, FDT_MAX, clock_us() ^ RD(cntpct_el0), my.seed)) { (void)failed("board", "no random numbers, neither from the chip nor from the firmware"); stop(PULL); }
     for (int i = 0; i < 64; i++) ((volatile u32 *)words)[i] = 0;
 
