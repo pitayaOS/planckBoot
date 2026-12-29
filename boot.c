@@ -1,0 +1,120 @@
+/* Copyright 2026 Alex Garcia
+ * SPDX-License-Identifier: Apache-2.0
+ * boot.c: see boot.h. Where the rules come from: CREDITS.md.
+ * What is NOT checked: Apple's signature below an approval, and the machine's own below a local policy. Checked is that the parts belong together: a policy names one approval by its SHA-384, and the approval names each file by its own. */
+#include "boot.h"
+#include "im4p.h"
+#include "settings.h"
+
+void upper_hex(const u8 *from, u32 bytes, char *to) { for (u32 i = 0; i < 2 * bytes; i++) to[i] = "0123456789ABCDEF"[from[i / 2] >> (i & 1 ? 0 : 4) & 15]; to[2 * bytes] = 0; }
+
+int boot_group(const char *s, char text[37], u8 bytes[16])
+{
+    u32 n = 0, colons = 0, at = 0, k = 0; for (; s[n]; n++) if (s[n] == ':') { colons++; at = n + 1; }
+    if (colons != 2 || n - at != 36) return -1;
+    for (u32 i = 0; i < 36; i++) {
+        char c = s[at + i]; if (c >= 'a' && c <= 'f') c -= 32;
+        const int dash = i == 8 || i == 13 || i == 18 || i == 23, digit = c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (dash ? c != '-' : digit < 0) return -1;
+        if (!dash) { bytes[k / 2] = k & 1 ? bytes[k / 2] | digit : digit << 4; k++; }
+        text[i] = c;
+    }
+    text[36] = 0; return 0;
+}
+
+int boot_policy_slot(const u8 *misc, int size) { return size > 0 && misc[0] == 2 ? 3 : 1; }
+
+int img4_manifest(const u8 *b, u32 size, u32 *at, u32 *length)
+{
+    u64 p = 0, n;
+    if (!im4p_item(b, size, &p, 0x30, &n) || n > size - p || !im4p_item(b, size, &p, 0x16, &n) || n != 4 || size - p < 4) return -1;
+    if (b[p] != 'I' || b[p + 1] != 'M' || b[p + 2] != 'G' || b[p + 3] != '4') return -1;
+    p += 4; if (!im4p_item(b, size, &p, 0x30, &n) || n > size - p) return -1;
+    p += n; if (!im4p_item(b, size, &p, 0xa0, &n) || n > size - p) return -1;
+    const u64 begin = p; if (!im4p_item(b, size, &p, 0x30, &n) || n > size - p) return -1;
+    if (size - p < 6 || b[p] != 0x16 || b[p + 1] != 4 || b[p + 2] != 'I' || b[p + 3] != 'M' || b[p + 4] != '4' || b[p + 5] != 'M') return -1;
+    *at = begin; *length = p - begin + n; return 0;
+}
+
+int manifest_value(const u8 *m, u32 size, const char *tag, u8 *to, u32 width)
+{
+    int found = 0; u8 v[48]; if (width > sizeof v) return -1;
+    for (u32 i = 0; size >= 10 && i <= size - 10; i++) {                        /* SEQUENCE { IA5String <tag>, value }, all lengths of one byte */
+        if (m[i] != 0x30 || m[i + 2] != 0x16 || m[i + 3] != 4) continue;
+        int same = 1; for (int k = 0; k < 4; k++) same &= m[i + 4 + k] == (u8)tag[k];
+        const u32 kind = m[i + 8], n = m[i + 9]; if (!same) continue;
+        if (n > 0x7f || m[i + 1] != 8 + n || n > size - i - 10) return -1;
+        const u8 *p = m + i + 10;
+        if (kind == 4) { if (n != width) return -1; for (u32 k = 0; k < n; k++) v[k] = p[k]; }
+        else if (kind == 1 || kind == 2) {
+            u64 x = 0; if (!n || n > 9 || (kind == 1 && n != 1) || width > 8) return -1;
+            for (u32 k = 0; k < n; k++) x = x << 8 | p[k];
+            if (kind == 2 && ((p[0] & 0x80) || (n == 9 && p[0]))) return -1;    /* negative, or more than 64 bits */
+            if (kind == 1) x = x != 0;
+            if (width < 8 && x >> 8 * width) return -1;
+            for (u32 k = 0; k < width; k++) v[k] = x >> 8 * k;
+        } else return -1;
+        for (u32 k = 0; k < width; k++) { if (found && to[k] != v[k]) return -1; to[k] = v[k]; }
+        found = 1;
+    }
+    return found;
+}
+
+/* The properties of one object: the SET behind its name. The first one counts: the certificates at the end of a manifest name the same properties again, as limits (kind 0xa0), which manifest_value() would take for a value of another form */
+const u8 *manifest_object(const u8 *m, u32 size, const char *type, u32 *length)
+{
+    for (u32 i = 0; size >= 8 && i <= size - 8; i++) {
+        int same = m[i] == 0x16 && m[i + 1] == 4 && m[i + 6] == 0x31; for (int k = 0; k < 4; k++) same &= m[i + 2 + k] == (u8)type[k];
+        u64 s = i + 6, l; if (!same || !im4p_item(m, size, &s, 0x31, &l) || l > size - s) continue;
+        *length = l; return m + s;
+    }
+    return 0;
+}
+
+/* Of a local policy: nearly all its properties lie with those of the machine ("MANP"), the fingerprint of what it signs with "lpol". Never in the whole manifest: the certificates of a Mac's own policy also limit lpnh and nsih */
+int policy_value(const u8 *m, u32 size, const char *tag, u8 *to, u32 width)
+{
+    for (int i = 0; i < 2; i++) {
+        u32 n; const u8 *const o = manifest_object(m, size, i ? "lpol" : "MANP", &n); const int r = o ? manifest_value(o, n, tag, to, width) : -1;
+        if (r) return r;
+    }
+    return 0;
+}
+
+int approved(const u8 *f, u32 size, const char *type, const u8 *t, u32 tsize)
+{
+    u64 at, n, p = 0, q; u32 l; u8 sum[48], want[48];
+    if (!im4p(f, size, size, type, &at, &n)) return -1;
+    if (!im4p_item(f, size, &p, 0x30, &q)) return -1;                           /* the IM4P inside, from its head to its end, is what the approval names */
+    u64 inner = p; if (im4p_item(f, size, &inner, 0x16, &q) && q == 4 && f[inner + 3] == '4') { p = inner + 4; inner = p; if (!im4p_item(f, size, &inner, 0x30, &q) || q > size - inner) return -1; } else return -1;
+    sha384(f + p, inner - p + q, sum);
+    const u8 *const o = manifest_object(t, tsize, type, &l); if (!o || manifest_value(o, l, "DGST", want, 48) != 1) return -2;
+    for (int k = 0; k < 48; k++) if (want[k] != sum[k]) return -2;
+    return 0;
+}
+
+int root_hash(const u8 *f, u32 size, const char *type, const u8 *t, u32 tsize, u8 to[ROOT_HASH])
+{
+    u64 at, n;
+    if (!im4p(f, size, size, type, &at, &n) || n != ROOT_HASH || le32(f + at) != 2 || le32(f + at + 8) != 1 || le32(f + at + 12) != 32) return -1;
+    const int r = approved(f, size, type, t, tsize); if (r) return r;
+    for (u32 k = 0; k < ROOT_HASH; k++) to[k] = f[at + k];
+    return 0;
+}
+
+u32 trust_module(const u8 *m, u64 size)
+{
+    if (size < 48 || size > 0x100000 || le32(m) != 2) return 0;
+    const u32 n = le32(m + 20); if (!n || size != 24 + 24 * (u64)n) return 0;
+    for (u32 i = 1; i < n; i++) {
+        const u8 *a = m + 24 * i, *b = a + 24; u32 k = 0; while (k < 20 && a[k] == b[k]) k++;
+        if (k == 20 || a[k] > b[k]) return 0;                                   /* twice, or out of order: the kernel would not find what is there */
+    }
+    return n;
+}
+
+void root_snapshot(const u8 blob[ROOT_HASH], char to[85])
+{
+    static const char name[] = "com.apple.os.update-"; u32 n = 0; for (; name[n]; n++) to[n] = name[n];
+    upper_hex(blob + 16, 32, to + n);
+}

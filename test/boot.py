@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+# Copyright 2026 Alex Garcia
+# SPDX-License-Identifier: Apache-2.0
+"""boot.py: what the installed macOS is told at its start (boot.c), from made-up files in the form of Apple's (img4.py) and made-up settings (chip.py); then spoilt files, each of which has to be refused, and damaged ones."""
+import hashlib, os, struct, sys
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import chip, img4, nvram
+from common import T, all_of, build, check, check_all, end, run
+from img4 import h384, number, octets, truth
+program = build("boot-test", "boot-test.c", "../boot.c", "../settings.c")
+def test(*words, **env): return run(program, *words, **env)
+def write(name, b): open(f"{T}/{name}", "wb").write(b); return f"{T}/{name}"
+
+# ---- the files as they should be ----
+img4.write(T + "/files"); said = test("files", T + "/files").split("\n"); ticket = img4.approval(); names = lambda x: "snapshot com.apple.os.update-" + hashlib.sha256(x).hexdigest().upper()
+want = [f"approval {h384(ticket).hex()}", f"system {img4.blob(b'system').hex()}", names(b"system"), f"manifest {h384(ticket).hex()}", f"base {img4.blob(b'base').hex()}", names(b"base"), f"manifest {h384(ticket).hex()}", *(f"{k} 0 {n} module {h384(img4.LISTS[k]).hex()}" for k, n in (("trst", 157), ("bstc", 58)))]
+for what, have, line in zip(("the approval's fingerprint", "the system volume's fingerprint", "the snapshot that macOS starts from", "the approval inside of that file", "the small system's fingerprint", "its snapshot", "the approval inside of that file, too", "the programs of macOS", "the programs of the small system"), said + [""] * 9, want): check(what, have, line)
+check("nothing more is said", len(said), len(want))
+
+# ---- each spoilt in one way ----
+for spoil, want in (("ticket", "system refused -2"), ("ticket-end", "system refused -2"), ("root", "system refused -2"), ("root-form", "system refused -1"), ("root-size", "system refused -1"), ("base", "base refused -1"), ("list", "trst refused -2 0"), ("list-form", "bstc refused 0 0"), ("list-double", "bstc refused 0 0"), ("list-version", "bstc refused 0 0"), ("list-long", "bstc refused 0 0")):
+    img4.write(f"{T}/{spoil}", spoil); check(f"spoilt: {spoil}", [l for l in test("files", f"{T}/{spoil}").split("\n") if "refused" in l], [want])
+long = lambda n: img4.programs("long", n); rows = [("one program", long(1), 1), ("as many as fit into 1 MiB", long(43689), 43689), ("one more", long(43690), 0), ("none", long(0), 0), ("a byte too many", long(5) + b"\0", 0), ("a byte too few", long(5)[:-1], 0), ("nothing", b"", 0)]
+check_all("lists of other lengths", [(what, test("module", write("module", b)), str(n)) for what, b, n in rows])
+
+# ---- the local policy ----
+def policy(b): return dict(l.split(" ", 1) if " " in l else (l, "") for l in test("policy", write("policy", b)).split("\n"))
+plain = {"ECID": struct.pack("<Q", img4.ID).hex(), "CHIP": struct.pack("<I", 0xFE00).hex(), "BORD": struct.pack("<I", 0x20).hex(), "DGST": h384(img4.PAYLOAD).hex(), "vuid": img4.GROUP.replace("-", "").lower(), "nsih": h384(ticket).hex(), "spih": h384(b"cryptex").hex(), "lpnh": h384(img4.NUMBERS[16:32]).hex(), "rpnh": h384(img4.NUMBERS[:16]).hex(), "stng": struct.pack("<Q", 3).hex(), "smb0": "-", "hrlp": "01", "whole": "-1"}
+check("a local policy, its certificates' limits left aside", policy(img4.policy()), plain); V = img4.VALUES
+rows = [("without spih", {k: v for k, v in V.items() if k != "spih"}, (), {"spih": "-"}), ("the same value twice", V, [("spih", V["spih"])], {}), ("two that differ", V, [("spih", octets(h384(b"x")))], {"spih": "refused"}), ("too short by a byte", {**V, "nsih": octets(bytes(47))}, (), {"nsih": "refused"}), ("too long by a byte", {**V, "nsih": octets(bytes(49))}, (), {"nsih": "refused"}),
+    ("a number in place of a fingerprint", {**V, "nsih": number(5)}, (), {"nsih": "refused"}), ("the highest number", {**V, "stng": number(2 ** 64 - 1)}, (), {"stng": "ff" * 8}), ("one more", {**V, "stng": number(2 ** 64)}, (), {"stng": "refused"}), ("a number below 0", {**V, "stng": img4.der(2, b"\xff")}, (), {"stng": "refused"}), ("a number of no bytes", {**V, "stng": img4.der(2)}, (), {"stng": "refused"}),
+    ("32 bits", {**V, "smb0": number(0xFFFFFFFF)}, (), {"smb0": "ffffffff"}), ("33 bits", {**V, "smb0": number(1 << 32)}, (), {"smb0": "refused"}), ("no", {**V, "hrlp": truth(False)}, (), {"hrlp": "00"}), ("a yes of two bytes", {**V, "hrlp": img4.der(1, b"\1\1")}, (), {"hrlp": "refused"}), ("a text", {**V, "smb0": img4.ia5("abcd")}, (), {"smb0": "refused"})]
+check_all("other values in it", [(what, policy(img4.policy(values, more)), {**plain, **new}) for what, values, more, new in rows]); b = img4.policy()
+rows = [("cut off", b[:-1]), ("only the policy, no manifest", img4.PAYLOAD), ("the bare manifest", ticket), ("nothing", b""), ("another word at its head", b.replace(b"IMG4", b"IMG3")), ("another kind of manifest", b.replace(b"IM4M", b"IM4X"))]; check_all("no policy at all", [(what, policy(x), {"refused": ""}) for what, x in rows])
+no_machine = img4.img4(img4.PAYLOAD, img4.manifest(img4.entry("lpol", img4.prop("DGST", octets(h384(img4.PAYLOAD)))))); check("a policy that names no machine", policy(no_machine), {**{k: "refused" for k in plain}, "whole": "0"})
+
+inside = img4.prop("ECID", number(img4.ID)) + img4.prop("spih", V["spih"]); cut = img4.der(0xE1, img4.der(0x30, img4.ia5("MANP"), img4.der(0x31, inside[:-5]))); have = policy(img4.img4(img4.PAYLOAD, img4.manifest(cut, img4.entry("lpol")))); check("a value that is longer than the set around it", (have["ECID"], have["spih"]), (plain["ECID"], "refused"))
+
+# ---- which macOS, and which policy, by the settings ----
+G = "ABCDEF01-2345-6789-ABCD-EF0123456789"; good = f"{G} bytes {G.replace('-', '').lower()}"
+rows = [(f"a:b:{G}", good), (f"a:b:{G.lower()}", good), (f"::{G}", good), (f"a:{G}", "refused"), (f"a:b:c:{G}", "refused"), (G, "refused"), (f"a:b:{G}0", "refused"), (f"a:b:{G[:-1]}", "refused"), (f"a:b:{G[:-1]}G", "refused"), (f"a:b:{G.replace('-', '0')}", "refused"), (f"a:b:-{G[1:]}", "refused"), ("a:b:", "refused"), ("", "refused")]
+check_all("the volume group in boot-volume", [(t, test("group", t), want) for t, want in rows])
+for name, slot, dropped in (("macos", 1, 0), ("installation-done", 3, 1), ("macos-with-only-the-other-volume", 1, 0)):
+    c = chip.make(name); out = T + "/bank"; have = test("settings", write("chip", c.data), out).split("\n"); parts = nvram.variables(c.bank())
+    check(f"settings, {name.replace('-', ' ')}", have, [f"group {chip.GROUP}", f"numbers 112 24 slot {slot}", f"policy {h384(chip.NUMBERS[16 * slot:16 * slot + 16]).hex().upper()}", f"dropped {dropped}"])
+    left = open(out, "rb").read(); check("and what the kernel gets of them", left == nvram.bank({k: v for k, v in parts["2common"].items() if k != "one-time-boot-command"}, parts["2system"], generation=c.generation))
+
+# ---- damaged files ----
+def harm(seed):
+    out = test("files", T + "/files", HARM=seed); more = test("policy", T + "/files/policy.img4", HARM=seed)
+    if "CRASH" in out + more or "differ" in out: return seed, out + more, ""
+    return seed, [l for l in out.split("\n") if l.startswith(("system 0", "base 0", "trst 0", "bstc 0")) and l not in said], []      # one that is taken is the right one
+check_all("damaged files: no bad access, no other fingerprint or list is taken", all_of(harm, range(1, 501))); end()

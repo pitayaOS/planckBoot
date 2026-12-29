@@ -1,0 +1,240 @@
+/* Copyright 2026 Alex Garcia
+ * SPDX-License-Identifier: Apache-2.0
+ * one.c: the loader of the image that is written once and serves every start: Apple's Recovery, the installer's second stage, the first start after the installation, and macOS. fetch.c is a part of it, and launch.c of that.
+ * Each start chooses anew, by the settings on the flash chip (stage.c) and by what lies on the drive: settings that name a macOS which is not there are of an earlier life of the board, and lead to Recovery as on a new machine.
+ * Of the board nothing is in the image: serial number, network address, memory, screen, stepping of the chip and random numbers come from its firmware or itself, and the machine's number for Apple (unique-chip-id) is always made of the serial number, the same in every stage.
+ * NOTHING IS WRITTEN HERE, neither to the drive nor to the chip. What has to be remembered of a start for the next one stands in the memory below the kernel's, and travels in the settings that the kernel is handed, which saves them (stage.h).
+ * There is no Linux behind this that would help, and a reset only repeats: so an error ends in a text on the screen and on the serial line, never in a reset. Before that, what can be read again is read again. */
+#include "fetch.c"
+#include "board.h"
+#include "recovery.h"
+#include "screen.h"
+#include "stage.h"
+
+/* In the page of the boot arguments, behind them: the three trees and what each stage's arguments have beside the common ones (pack.py, lay_out()) */
+#define TABLE 0x800ul
+struct table { char magic[8]; u64 tree[3][2]; char more[4][256]; char build[16]; };
+#define SCRATCH_AT 0xc0000000ul                 /* ours while this runs; the kernel does not get it before that. Recovery's disk and the RAM disk lie below it */
+#define HIGHEST 0x200000000ul                   /* 8 GiB: of more memory this is what the kernel gets */
+#define RAMDISK_ROOM 0x10000000ul
+/* The record of the start before (stage.h), eight times: a few places do not outlive a restart on every board. The kernel's memory begins at 0x43000000 and its panic log at 0x42f80000, this loader ends below 0x41080000, and the firmware works below 1 GiB */
+#define RECORDS 0x41800000ul
+#define RECORDS_STEP 0x2a040ul
+#define WAIT 15000000
+#define LOW_MEMORY 0x3f000000ul                 /* as in launch.c: the firmware's tree is taken only from below this program */
+#define PULL "Switch the power off and on to try again."
+#define ANEW "If it says the same again, write the drive anew."
+
+static struct { struct scratch *s; const u8 *board; u64 end, top; u32 line, lost, final; u8 seed[256]; } my;
+
+static __attribute__((noreturn)) void stop(const char *advice)
+{
+    puts_("[planckBoot] STOPPED, nothing started: "); puts_(one.what); puts_(": "); puts_(one.why); puts_(". "); puts_(advice); puts_("\n");
+    screen_clear(); screen_say("planckBoot: this start has ended here.\n\n"); screen_say(one.what); screen_say(": "); screen_say(one.why); screen_say(".\n\nNothing was changed on the drive. "); screen_say(advice); screen_say("\n");
+    if (my.s && my.s->nvme.registers) { (void)nvme_stop(&my.s->nvme); drive_off(); }           /* last: a drive that no longer answers takes its time */
+    for (;;) __asm__ volatile("wfe");
+}
+static void rest(u64 us) { const u64 t = clock_us(); while (clock_us() - t < us) ; }
+
+/* ---- the drive: whatever does not come at the first time is asked for again, with a new start of the link and the drive ---- */
+static int drive_begin(void)
+{
+    u64 registers; int r;
+    for (int i = 0; i < 3; i++) {
+        if (i) { drive_off(); rest(200000); }
+        if (drive(&registers)) { (void)failed("drive", "none answers at the PCI Express connector"); continue; }
+        if (!(r = nvme_start(&my.s->nvme, registers, my.s->queues, clock_us))) return 1;
+        hex("[drive] start: error ", -r); hex(" status ", my.s->nvme.status); puts_("\n"); (void)failed("drive", "it does not start");
+    }
+    return 0;
+}
+static int again(void *unused, u64 byte, void *to, u64 bytes)                   /* a struct disk's read() */
+{
+    (void)unused;
+    for (int i = 0;; i++) {
+        const int r = nvme_read(&my.s->nvme, byte, to, bytes); if (!r || r == NVME_FORM) return r;                 /* the latter: a place that is not on the drive; asking again does not help */
+        hex("[drive] not read: byte ", byte); hex(" error ", -r); hex(" status ", my.s->nvme.status); hex(" try ", i + 1); puts_("\n");
+        if (i == 3) break;
+        if (i || r != NVME_FAILED) { drive_off(); rest(200000); if (!drive_begin()) break; }
+    }
+    my.lost = 1; return -1;
+}
+
+/* 1: such a volume is on the drive; 0: it is not; -1: not known, as a container is damaged */
+static int there(struct disk d, const char *volume, u32 role, const u8 *group)
+{
+    u64 start; int unsure = 0;
+    for (u32 i = 0; (start = gpt_find(d, gpt_apfs, i, my.s->queues + 5 * BLOCK)); i++) { int r = apfs_open(&my.s->apfs, d, start); if (!r) r = apfs_look(&my.s->apfs, volume, role, group); if (!r) return 1; if (r != APFS_NO_VOLUME && r != APFS_NONE) unsure = 1; }
+    return unsure ? -1 : 0;
+}
+
+static int config(struct disk d)
+{
+    u8 text[1024]; const u64 start = gpt_find(d, gpt_efi, 0, my.s->queues + 5 * BLOCK); if (!start) return failed("drive", "its partition table is damaged or has no partition FIRMWARE");
+    const int n = fat_file(d, start, "PLANCK  TXT", text, sizeof text, my.s->queues + 5 * BLOCK);
+    if (n < 0) return failed("planck.txt", n == FAT_NO_FILE ? "is not on FIRMWARE" : n == FAT_READ ? "the drive did not read" : n == FAT_TOO_LONG ? "is longer than 1024 bytes" : "FIRMWARE is damaged or not FAT32");
+    const int c = stage_config(text, n);
+    return c == 1 ? 1 : failed("planck.txt", c == 2 ? "says that a partition is in place of the flash chip, which this loader cannot do yet" : "needs one line settings=chip, and besides it only lines with #");
+}
+
+/* Numbers from the chip's own generator (RNG200), set up as in launch.c, enter(), which does so again for the kernel. Registers and steps: NetBSD's rng200.c, OpenBSD's bcm2711_rng.c (CREDITS.md) */
+static u32 generator(u32 *w)
+{
+    u32 n = 0; R32(RNG) &= ~0x1fffu; R32(RNG + 0x18) = ~0u; R32(RNG + 8) |= 1; R32(RNG + 4) |= 1; R32(RNG + 4) &= ~1u; R32(RNG + 8) &= ~1u; R32(RNG) = (R32(RNG) & ~0x1fffu) | 1;
+    for (const u64 t = clock_us(); n < 64 && clock_us() - t < 400000 && !(R32(RNG + 0x18) & 0x80000020);) if (R32(RNG + 0x24) & 0xff) w[n++] = R32(RNG + 0x20);
+    return n;
+}
+
+static void watchdog(void)
+{
+    if ((R32(0x107d20001c) & 0x30) == 0x20) { R32(0x107d20001c) = 0x5a000000 | 0x102; __asm__ volatile("dsb sy"); puts_("[planckBoot] the watchdog was running: off\n"); }
+}
+
+static void put64(u8 *to, u64 v) { for (int i = 0; i < 8; i++) *(volatile u8 *)(to + i) = v >> 8 * i; }
+
+/* ---- the stages ---- */
+static u32 line_of;
+static void loaded(u32 done, u32 all)
+{
+    if (done % 128 == 0) puts_(".");
+    if (done % 32 && done != all) return;
+    char t[8]; u32 p = done * 100 / all, n = 0; if (p >= 100) t[n++] = '0' + p / 100; if (p >= 10) t[n++] = '0' + p / 10 % 10; t[n++] = '0' + p % 10; t[n++] = ' '; t[n++] = '%'; t[n] = 0;
+    screen_line(line_of); screen_say("Reading: "); screen_say(t);
+}
+static int recovery(struct disk d, u8 *chosen, u8 *map, u64 *top)
+{
+    static const char what[] = "Recovery"; u8 *const disk = value(map, "PiDisk", 16), *const uuid = value(chosen, "boot-uuid", 37), *const table = (u8 *)my.s + SCRATCH_ROOM; struct recovery r; char name[37]; u64 t = clock_us(); int e;
+    if (!disk || !uuid) return failed("tree", "no room for Recovery's disk");
+    const u64 start = gpt_find(d, gpt_recovery, 0, my.s->queues + 5 * BLOCK), size = gpt_bytes; if (!start) return failed(what, "its partition RecoveryImage is not on the drive");
+    if ((e = recovery_head(d, start, size, table, &r))) return failed(what, e == RECOVERY_READ ? "the drive did not read" : e == RECOVERY_NONE ? "nothing was written into its partition" : "the head of its partition is damaged");
+    line_of = screen_row(); e = recovery_load(d, start, table, &r, *top, SCRATCH_AT - *top, loaded); puts_("\n");
+    if (e) { hex("[drive] Recovery: piece ", r.piece); hex(" of ", r.pieces); hex(" tries ", r.tries); puts_("\n"); return failed(what, e == RECOVERY_READ ? "the drive did not read" : e == RECOVERY_ROOM ? "it is larger than the place for it" : "a piece of it is damaged on the drive"); }
+    hex("[drive] Recovery at ", *top); hex(" bytes ", r.bytes); hex(" pieces ", r.pieces); hex(" read again ", r.again); hex(" ms ", (clock_us() - t) / 1000); puts_("\n");
+    if (recovery_volume(&my.s->apfs, *top, r.bytes, name)) return failed(what, "no volume in its disk");
+    const u64 whole = (r.bytes + 0x3fff) & ~0x3ffful; put64(disk, *top); put64(disk + 8, whole); write(uuid, (const u8 *)name, 37); *top += whole; return 1;
+}
+static int second(struct disk d, const struct table *t, u8 *chosen, u8 *map, u64 *top, u64 id)
+{
+    u8 *const disk = value(map, "RAMDisk", 16); const u64 file = (u64)my.s + SCRATCH_ROOM; u32 n; char build[16]; if (!disk) return failed("tree", "no room for a RAM disk");
+    put64(disk, *top); put64(disk + 8, RAMDISK_ROOM); if (!update(d, my.s, file, my.end < 1ull << 32 ? my.end : 1ull << 32, chosen, disk, id)) return 0;
+    *top += (le64(disk + 8) + 0x3fff) & ~0x3ffful;
+    /* Which macOS did Apple send? Its programs start only with the extensions of their own build, and those are in the image. The volume is still open */
+    const int r = load(&my.s->apfs, "/Info.plist", file, &n);
+    if (r || stage_string((const u8 *)file, n, "Build", build, sizeof build) < 1) { puts_("[drive] which build of macOS this is, is not said: not compared\n"); return 1; }
+    puts_("[drive] macOS of the build "); puts_(build); puts_(", the image is for "); puts_(t->build); puts_("\n");
+    if (!t->build[0] || same_text(build, t->build)) return 1;
+    my.final = 1; return failed("macOS", "Apple's installer has fetched another build than this drive's drivers are for. A newer image is needed");
+}
+
+static int attempt(struct disk d, u64 fdt, u64 args, int kind)
+{
+    const u64 virt = *(volatile u64 *)(args + 8), phys = *(volatile u64 *)(args + 16); const struct table *const t = (const struct table *)(args + TABLE); const int which = kind == STAGE_RECOVERY ? 0 : kind == STAGE_UPDATE ? 1 : 2;
+    u8 *const line = (u8 *)args + 108; u64 top = my.top; for (u32 i = my.line; i < 1024; i++) *(volatile u8 *)(line + i) = 0;
+    *(volatile u64 *)(args + 96) = t->tree[which][0] - phys + virt; R32(args + 104) = t->tree[which][1]; settings_handoff(fdt, args);
+    u8 *const tree = (u8 *)t->tree[which][0], *e = tree + R32(args + 104), *chosen, *map, *io, *pins, *v; u8 zero = 0;
+    if (!node_end(tree, e, 0) || !(chosen = child(tree, e, "chosen")) || !(map = child(chosen, e, "memory-map"))) return failed("tree", "not whole");
+    if (t->more[kind][0] && !argument(line, t->more[kind])) return 0;
+
+    if (!serial(fdt, tree, e)) return 0;
+    const u64 id = machine_own_id(value(tree, "serial-number", 32)); puts_("[board] unique-chip-id: of the serial number\n");
+    if (!(v = value(chosen, "unique-chip-id", 8))) return failed("tree", "no room for unique-chip-id");
+    put64(v, id); zero |= !le64(v);
+    const u8 *const first = value(chosen, "dram-base", 8); if (!first || !(v = value(chosen, "dram-size", 8))) return failed("tree", "no room for the size of the memory");
+    put64(v, my.end - le64(first)); *(volatile u64 *)(args + 24) = my.end - phys; *(volatile u64 *)(args + 1144) = my.end;
+    if (!(v = value(chosen, "random-seed", 256))) return failed("tree", "no room for the random numbers");
+    write(v, my.seed, 256); u32 any = 0; for (int i = 0; i < 256; i++) any |= v[i]; zero |= !any;
+    const char step = board_stepping(my.board, FDT_MAX);
+    if (step && (io = child(tree, e, "arm-io")) && (pins = child(io, e, "gpio")) && (v = value(pins, "pin-layout", 3))) *(volatile u8 *)v = step;
+    if (zero) return failed("board", "one of its own numbers is missing");
+
+    one.first = kind == STAGE_FIRST; char command[64];
+    if (kind == STAGE_RECOVERY) {                                               /* neither an approval nor an iBoot has to be there yet, and boot-args of the settings are left out: they may be why macOS did not start */
+        u8 *const data = value(chosen, "nvram-proxy-data", SETTINGS_BANK), *const number = value(chosen, "nvram-current-bank", 4); if (!data || !number) return failed("tree", "no room for the settings");
+        write(data, my.s->bank, SETTINGS_BANK); wle(number, one.bank); if (!recovery(d, chosen, map, &top)) return 0;
+    } else {
+        if (!settings(chosen, line, my.s->bank, e, command)) return 0;
+        if (!(kind == STAGE_UPDATE ? second(d, t, chosen, map, &top, id) : macos(d, my.s, (u64)my.s + SCRATCH_ROOM, line, chosen, &e, id))) return 0;
+    }
+    *(volatile u64 *)(args + 32) = top; R32(args + 104) = e - tree; return 1;
+}
+
+/* The contents that the kernel gets. For Recovery: those in force, if a macOS that they name is on this drive; else none, as on a new machine */
+static void contents(const struct stage *c, int start, int keep, const char *note)
+{
+    u32 g; u8 *const bank = my.s->bank;
+    if (start == STAGE_RECOVERY && (!keep || settings_bank(chip_read, c->newest, bank, &g) != 1)) { settings_fresh(bank); puts_("[chip] settings for Recovery: none, as on a new machine\n"); }
+    else hex("[chip] settings: the contents of bank ", start == STAGE_RECOVERY ? c->newest : c->from), puts_("\n");
+    char command[32]; if (start == STAGE_RECOVERY && settings_text(bank, "boot-command", command, sizeof command) >= 0 && same_text(command, "recover")) { (void)settings_drop(bank, "boot-command"); puts_("[chip] settings: boot-command = recover is done with this start\n"); }
+    if (note[0] && settings_put(bank, STAGE_NOTE, note)) puts_("[chip] settings: no room for the count of starts\n");
+}
+
+static void remember(const struct stage_past *now, u32 count, u32 generation, char note[32])
+{
+    struct stage_record r; stage_record(now, count, generation, &r); stage_note(now, count, note);
+    for (int k = 0; k < 8; k++) for (u32 i = 0; i < sizeof r; i += 4) R32(RECORDS + k * RECORDS_STEP + i) = *(const u32 *)((const u8 *)&r + i);
+}
+
+static const char *const names[] = { "Recovery", "the installer's second stage", "the first start after the installation", "macOS" };
+static const char *const greet[] = { "Starting Recovery.", "Installing macOS, second part. This takes some minutes. Do not switch the power off.", "Finishing the installation of macOS. Do not switch the power off.", "Starting macOS." };
+
+void handoff(u64 fdt, u64 args)
+{
+    struct board_screen screen; struct stage c; u32 words[64]; const u64 t = clock_us(); int r;
+    my.s = 0; my.lost = my.final = 0; one.what = one.why = ""; one.volume = ""; one.first = 0;   /* nothing has cleared them: the image brings zeros, but this must not hang on that */
+    my.board = fdt >= 0x1000 && fdt < LOW_MEMORY && !(fdt & 7) && be((const u8 *)fdt) == 0xd00dfeed ? (const u8 *)fdt : 0;
+    r = my.board && board_screen(my.board, FDT_MAX, &screen);
+    r = r && screen.at >= 0x3c000000 && screen.at + (u64)screen.stride * screen.height <= 0x40000000;           /* where the firmware's own memory lies */
+    screen_begin(r ? &screen : 0); screen_clear(); screen_say("planckBoot\n\n"); watchdog();
+    if (args < 0x1000) { (void)failed("macos.img", args ? "the board's counter does not run as fast as it was told" : "it did not come whole from the drive into the memory"); stop(PULL " " ANEW); }
+    const struct table *const table = (const struct table *)(args + TABLE); u8 *const line = (u8 *)args + 108;
+    static const char magic[] = "PISTAGES"; for (int i = 0; i < 8; i++) if (table->magic[i] != magic[i]) { (void)failed("macos.img", "it was not packed for this loader"); stop(ANEW); }
+    if (!my.board) { (void)failed("the board's firmware", "it handed over no device tree. Is bcm2712-rpi-5-b.dtb on FIRMWARE?"); stop(ANEW); }
+    my.end = board_memory(my.board, FDT_MAX); if (my.end > HIGHEST) my.end = HIGHEST;
+    my.top = *(volatile u64 *)(args + 32); my.line = 0; while (my.line < 1023 && line[my.line]) my.line++;
+    if (my.end < 1ull << 32) { (void)failed("memory", my.end ? "this board has less than the 4 GB that are needed" : "the board's firmware does not say how much there is"); stop(my.end ? "This cannot be mended." : ANEW); }
+    if (r) { u64 *const video = (u64 *)(args + 40); const u64 told[6] = { screen.at, 0, screen.stride, screen.width, screen.height, 32 }; for (int i = 0; i < 6; i++) ((volatile u64 *)video)[i] = told[i]; }
+    puts_(r ? "[board] screen: from the firmware" : "[board] screen: the firmware has none, the image's own is taken"); hex(", memory to ", my.end); const u32 count = board_starts(my.board, FDT_MAX); hex(", starts since the power came on: ", count); puts_(count ? "\n" : " (the firmware does not count)\n");
+    if (!board_seed(words, generator(words), my.board, FDT_MAX, clock_us() ^ RD(cntpct_el0), my.seed)) { (void)failed("board", "no random numbers, neither from the chip nor from the firmware"); stop(PULL); }
+    for (int i = 0; i < 64; i++) ((volatile u32 *)words)[i] = 0;
+
+    my.s = (struct scratch *)SCRATCH_AT; my.s->nvme.registers = 0; if (!drive_begin()) stop(PULL);
+    hex("[drive] up, ms ", (clock_us() - t) / 1000); puts_("\n"); const struct disk d = { again, 0 };
+    if (!config(d)) stop(PULL " " ANEW);
+    u8 *const spare = (u8 *)my.s + SCRATCH_ROOM;
+    for (int i = 0; i < 3; i++) {                                               /* a chip that does not answer is never taken for a blank one: it has said who it is, before and after */
+        if (i) rest(300000);
+        if (chip()) { r = -3; continue; }
+        if ((r = stage_choose(chip_read, my.s->bank, spare, &c)) >= 0 && c.fresh && chip()) r = -3;
+        if (r != -2 && r != -3) break;
+    }
+    if (r) { (void)failed("settings", r == -3 ? "the flash chip on the pins 19 to 24 does not answer" : r == -2 ? "the flash chip does not read" : "the flash chip holds something that is not a Mac's settings. It is not written over"); stop(r == -1 ? "The chip has to be emptied first." : "Look at its wires, then switch the power off and on."); }
+
+    /* Do they belong to this drive? */
+    int kind = c.kind, found; const char *why = c.why; const char *const name = c.boot[0] || (kind != STAGE_FIRST && kind != STAGE_MACOS) ? c.boot : c.alt; char text_[37]; u8 group[16];
+    const int here = name[0] && !boot_group(name, text_, group) ? there(d, 0, APFS_SYSTEM, group) : 0;
+    if (kind == STAGE_UPDATE) { found = there(d, VOLUME, 0, 0); if (!found) { kind = STAGE_RECOVERY; why = "no second part of an installation waits on this drive: the settings are from before it"; } }
+    else if (kind != STAGE_RECOVERY && !here) { kind = STAGE_RECOVERY; why = "the macOS that the settings name is not on this drive: they are from before it"; }
+    if (my.lost) { (void)failed("drive", "it did not read, also when asked again"); stop(PULL); }
+    struct stage_past past, now; struct stage_record record; char note[32]; u32 came; int from = 0;
+    for (; from < 8; from++) { for (u32 i = 0; i < sizeof record; i += 4) *(u32 *)((u8 *)&record + i) = R32(RECORDS + from * RECORDS_STEP + i); if (stage_recall(&record, count, c.generation, &past)) break; }
+    if (from == 8) stage_read_note(c.mark, count, &past);
+    int start = stage_limit(&past, kind, kind == c.kind ? c.failed : 0, &came, &now); if (start != STAGE_STOP) remember(&now, count, c.generation, note);
+    puts_(from < 8 ? "[stage] the start before this one: " : past.meant < 0 ? "[stage] no start before this one is known" : "[stage] by the settings, the last start that was saved: "); if (past.meant >= 0) { puts_(names[past.started]); if (past.started != past.meant) { puts_(" in place of "); puts_(names[past.meant]); } hex("; of this kind ", past.times); hex(", saved nothing ", past.dead); } puts_("\n");
+    hex("[stage] settings: bank ", c.newest); hex(" generation ", c.generation); puts_(", "); puts_(names[kind]); puts_(": "); puts_(why); hex("; came to nothing: ", came); puts_("\n");
+    if (start == STAGE_STOP) { (void)failed(names[kind], "it was started again and again since the power came on, and never got further"); stop(PULL " " ANEW); }
+    one.bank = c.newest; one.generation = c.generation; one.volume = name;
+    if (start != kind) { puts_("[stage] Recovery in place of "); puts_(names[kind]); puts_("\n"); screen_say(kind == STAGE_MACOS ? "macOS did not start three times.\n" : "The installation did not get to its end, also not when it was tried again.\n"); screen_say("Recovery comes now. " ANEW "\n\n"); rest(WAIT); }
+    for (;;) {
+        contents(&c, start, here, note); puts_("[stage] starting: "); puts_(names[start]); puts_("\n"); screen_say(greet[start]); screen_say("\n");
+        if (attempt(d, fdt, args, start)) break;
+        if (my.lost) stop(PULL " " ANEW);
+        if (start == STAGE_RECOVERY || my.final) stop(ANEW);
+        if (start == STAGE_FIRST || start == STAGE_MACOS) { screen_say("\n"); screen_say(one.what); screen_say(": "); screen_say(one.why); screen_say(".\n"); stop(PULL); }      /* there is a macOS: Recovery comes only if the settings ask for it */
+        /* The drive reads, but the parts of this stage are not there or do not belong together: that does not change by itself */
+        screen_say("\nThis is not possible. "); screen_say(one.what); screen_say(": "); screen_say(one.why); screen_say(".\nRecovery comes in its place. " ANEW "\n\n"); puts_("[stage] Recovery in place of "); puts_(names[start]); puts_("\n");
+        rest(WAIT); start = now.started = STAGE_RECOVERY; now.times = 0; remember(&now, count, c.generation, note);
+    }
+    if ((r = nvme_stop(&my.s->nvme))) puts_("[drive] it did not say that it has stopped; the reset of its link stops it\n");
+    drive_off(); for (int i = 0; i < 256; i++) ((volatile u8 *)my.seed)[i] = 0;
+    hex("[drive] done, top ", *(volatile u64 *)(args + 32)); hex(" ms ", (clock_us() - t) / 1000); puts_("\n"); __asm__ volatile("dsb sy");
+}

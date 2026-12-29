@@ -1,0 +1,5 @@
+planckBoot
+Copyright 2026 Alex Garcia
+
+The set-up of the PCI Express controller follows EDK2's port to the Raspberry Pi 5 (BSD-2-Clause-Patent), and the start of the random number
+generator follows NetBSD (BSD-2-Clause). Their copyright lines and licences are in CREDITS.md and belong with every copy, also a built one.
