@@ -18,16 +18,19 @@ int stage_choose(int (*read)(u32 from, u8 *to, u32 bytes), u8 *bank, u8 *spare, 
 
 /* The end of repeated failure. What is known of the starts just before this one comes from two places. The first: a record in the memory below the kernel's own, which outlives a reset, but not a cut of the power; it counts only if it is of the start right before this one, by the
  * count of the board's firmware (`count`, starts since the power came on; 0: it does not say, then only the settings' own story counts). The second, if that is gone: a note in the settings, which the kernel saves with everything else the first time that it writes:
- * "<stage meant><stage started> <count when that began> <count at that start>" */
+ * "<stage meant><stage started> <count when that began> <count at that start> <image, 8 hexadecimal digits>" */
 #define STAGE_NOTE "pi-loader-starts"
 struct stage_past { int meant, started; u32 times, dead; };                     /* meant: -1, nothing is known; times: starts of the same kind, one behind the other; dead: starts, one behind the other, whose kernel saved nothing */
-struct stage_record { u8 magic[8]; u32 count, generation, meant, started, times, dead, sum; };
-int stage_recall(const struct stage_record *r, u32 count, u32 generation, struct stage_past *p);      /* 1: it is whole, and of the start before this one */
-void stage_read_note(const char *mark, u32 count, struct stage_past *p);
+struct stage_record { u8 magic[8]; u32 count, generation, image, meant, started, times, dead, sum; };    /* image: a number of macos.img (pack.py). What another one did does not count: it may have been mended */
+int stage_recall(const struct stage_record *r, u32 count, u32 generation, u32 image, struct stage_past *p);      /* 1: it is whole, and of the start before this one */
+void stage_read_note(const char *mark, u32 count, u32 image, struct stage_past *p);
+/* 1: the settings were saved in the start before this one, as far as can be told. The firmware counts some restarts twice, so one start that saved nothing may be none.
+ * 0: more of them saved nothing, or nothing is known, as after the power was off */
+int stage_next(const struct stage_past *p);
 /* The stage to start: `wanted`, STAGE_RECOVERY in its place, or STAGE_STOP. `came`: starts that came to nothing; `now`: what the next start has to know */
 int stage_limit(const struct stage_past *p, int wanted, u32 failed, u32 *came, struct stage_past *now);
-void stage_record(const struct stage_past *now, u32 count, u32 generation, struct stage_record *r);
-void stage_note(const struct stage_past *now, u32 count, char note[32]);        /* "" if the firmware does not count */
+void stage_record(const struct stage_past *now, u32 count, u32 generation, u32 image, struct stage_record *r);
+void stage_note(const struct stage_past *now, u32 count, u32 image, char note[32]);        /* "" if the firmware does not count */
 
 /* planck.txt on FIRMWARE: one line settings=chip or settings=partition, and besides it only empty ones and lines with #. 1: the chip; 2: the partition; -1: anything else */
 int stage_config(const u8 *text, u32 size);

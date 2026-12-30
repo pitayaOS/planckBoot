@@ -2,13 +2,13 @@
 
 planckBoot starts macOS on a Raspberry Pi 5 from an NVMe drive. The Pi's firmware loads it together with the kernel, the drivers and the device trees, and planckBoot starts what the drive and the settings ask for: macOS Recovery, an installation that Apple's installer has begun, or the installed macOS.
 
-If it cannot go on, it says why on the screen and on the serial line. It only reads, and never writes to the drive or to the flash chip.
+planckBoot shows its mark on the screen, with a progress bar if the kernel can take it over, and text only if it cannot go on; the serial line says more. It only reads, and never writes to the drive or to the flash chip.
 
 ## What you need
 
 - a Raspberry Pi 5 with at least 4 GB of memory
-- an NVMe drive with sectors of 512 bytes
-- a W25Q128 flash chip on the header, for the settings that a Mac keeps in such a chip
+- an NVMe drive with sectors of 512 bytes. planckBoot can start from an SD card (SDHC or SDXC) too, but there is no driver yet with which macOS runs from one
+- a W25Q128 flash chip on the header, for the settings that a Mac keeps in such a chip, or [a partition of the drive](Using.md#a-partition-in-place-of-the-chip) in its place
 - a kernel collection: [XNU for the Raspberry Pi 5](https://github.com/pitayaOS/xnu), the drivers ([BroadcomBCM2712](https://github.com/pitayaOS/BroadcomBCM2712), [RP1](https://github.com/pitayaOS/RP1)) and Apple's extensions
 - [DeviceTrees](https://github.com/pitayaOS/DeviceTrees), in the folder beside this one, and Apple's Recovery
 
@@ -31,7 +31,7 @@ You need a Mac, Python 3, [adtc](https://github.com/pitayaOS/adtc) and `aarch64-
 
 ## Security
 
-macOS does not check programs' signatures when it is started this way, and there is no secure boot and no Secure Enclave. See [Using.md](Using.md#security).
+There is no secure boot and no Secure Enclave, and the installed macOS checks programs' signatures only if `pack.py` is given a list of those that are not Apple's. See [Using.md](Using.md#security).
 
 ## Licence
 

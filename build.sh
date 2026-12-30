@@ -7,8 +7,11 @@ CC=${CC:-aarch64-none-elf-gcc}; command -v "$CC" > /dev/null || { echo "no $CC: 
 mkdir -p "$(dirname "$1")"; OUT=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); W=$(mktemp -d); trap 'rm -rf "$W"' EXIT; T=${CC%gcc}
 [ ! -d "$OUT" ] || { echo "$OUT is a folder: name the file to write"; exit 1; }
 # general registers only and aligned accesses: the MMU is off. one.c has fetch.c in it, and that launch.c, whose entries come first
-"$CC" -Os -ffreestanding -nostdlib -mgeneral-regs-only -mstrict-align -march=armv8-a+crc -fno-pic -Wall -Wextra -Werror -I"$H" -Wl,-T,"$H/launch.ld",--no-warn-rwx-segments,--build-id=none -o "$W/elf" \
-    "$H"/{one,stage,board,recovery,screen,nvme,apfs,settings,fat,machine,boot,bare,pcie,nor}.c "$H/secondary.S"
+how=(-Os -ffreestanding -mgeneral-regs-only -mstrict-align -march=armv8-a+crc -fno-pic -Wall -Wextra -Werror -I"$H")
+"$CC" "${how[@]}" -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -c -o "$W/card.o" "$H/card.cpp"
+"$CC" "${how[@]}" -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -c -o "$W/monitor.o" "$H/monitor.cpp"
+"$CC" "${how[@]}" -nostdlib -Wl,-T,"$H/launch.ld",--no-warn-rwx-segments,--build-id=none -o "$W/elf" \
+    "$H"/{one,stage,board,recovery,screen,nvme,apfs,settings,fat,image,machine,boot,bare,pcie,nor,partition}.c "$H/secondary.S" "$W/card.o" "$W/monitor.o"
 "${T}nm" "$W/elf" | grep -q '^0000000041000000 T _start$' || { echo "_start is not first"; exit 1; }
 # the variables have to be in the file, as nobody clears them; the stack ends at 0x41080000 (launch.c)
 "${T}readelf" -SW "$W/elf" | awk '$3 ~ /^\.data$/ && $4 != "PROGBITS" {exit 1}' || { echo "its variables are not in the file"; exit 1; }

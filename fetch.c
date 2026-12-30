@@ -15,8 +15,10 @@
 #include "im4p.h"
 #include "machine.h"
 #include "nvme.h"
+#include "card.h"
 #include "settings.h"
 #include "nor.h"
+#include "partition.h"
 #include "pcie.h"
 #ifndef VOLUME
 #define VOLUME "Update"
@@ -27,8 +29,8 @@
 #ifndef TICKET
 #define TICKET "/apticket.der"
 #endif
-#define SCRATCH_ROOM 0x100000ul                 /* for the parts below; the file goes behind it */
-struct scratch { struct apfs apfs; u8 queues[NVME_MEMORY] __attribute__((aligned(4096))); struct nvme nvme; u8 bank[SETTINGS_BANK]; };
+#define SCRATCH_ROOM 0x200000ul                 /* for the parts below; the file goes behind it */
+struct scratch { struct apfs apfs; u8 queues[NVME_MEMORY] __attribute__((aligned(4096))); struct nvme nvme; u8 bank[SETTINGS_BANK]; u8 card[CARD_MEMORY] __attribute__((aligned(4096))); };
 _Static_assert(sizeof(struct scratch) <= SCRATCH_ROOM, "SCRATCH_ROOM");
 
 static u64 clock_us(void) { u32 h, l; do { h = R32(0x107c003008); l = R32(0x107c003004); } while (h != R32(0x107c003008)); return (u64)h << 32 | l; }
@@ -39,7 +41,7 @@ static int drive(u64 *registers)
 }
 static void drive_off(void) { pcie_stop(); }
 static int chip(void) { u32 id; const int e = nor_start(0x1c00000000, clock_us, &id); if (e) { hex("[chip] error ", -e); hex(" identity ", id); puts_("\n"); } return e; }
-#define chip_read nor_read
+static int chip_read(u32 from, u8 *to, u32 bytes) { return (partition_contents ? partition_read : nor_read)(from, to, bytes); }     /* the one that planck.txt names (one.c) */
 
 /* The contents of an IM4P begin anywhere, the RAM disk must begin at a page, and the MMU is off: aligned reads, put together. `to` is aligned to 16 */
 static void move(u64 to, u64 from, u64 bytes)
@@ -54,7 +56,7 @@ static void move(u64 to, u64 from, u64 bytes)
     }
 }
 
-static struct { const char *what, *why, *volume; u32 bank, generation; int first; } one;
+static struct { const char *what, *why, *volume; u32 bank, generation, ours; int first, once, other, saves; } one;
 static int failed(const char *what, const char *why) { one.what = what; one.why = why; puts_("[planckBoot] "); puts_(what); puts_(": "); puts_(why); puts_("\n"); return 0; }
 
 static u8 *value(u8 *node, const char *name, u32 size)
@@ -166,7 +168,7 @@ static int trust_lists(struct scratch *s, u8 *chosen, u8 *e, char *path, u32 n, 
     }
     const u32 mine = le32((const u8 *)own) ? le32((const u8 *)own + 20) : 0;
     if (le32((const u8 *)own)) { if (mine > (OWN_ROOM - 24) / 24 || !(number[2] = trust_module((const u8 *)own, 24 + 24 * (u64)mine))) return failed("our list", "no list that the kernel would take"); begin[2] = room - OWN_ROOM; }
-    const u32 lists = number[2] ? 3 : 2;
+    const u32 lists = number[2] ? 3 : 2; one.ours = number[2];
     for (u32 i = 0; i < lists; i++) {
         if (i < 2 && trust_module((const u8 *)to + begin[i], 24 + 24 * (u64)number[i]) != number[i]) return failed(apples[i].name + 29, "was not copied right");
         for (u32 k = 0; k < i; k++) { int same = 1; for (int b = 4; b < 20; b++) same &= *(volatile u8 *)(to + begin[i] + b) == *(volatile u8 *)(to + begin[k] + b); if (same) return failed("lists of programs", "two with one name"); }
@@ -278,13 +280,25 @@ static int macos(struct disk d, struct scratch *s, u64 file, u8 *line, u8 *chose
     if (!r && !root_hash((const u8 *)root, long_, "csys", (const u8 *)ticket, size, blob)) write(base, blob, ROOT_HASH);
     else return failed("base_system_root_hash.img4", r ? apfs_error(r) : "of an unknown form, or not the one that the approval names");
     if (!trust_lists(s, chosen, e, path, n, file + 0x300000, (const u8 *)ticket, size)) return 0;
+    u8 *const job = value(chosen, "pitaya-setup", 4), *const protection = value(asmb, "lp-sip0", 8); char done[8], word[22]; boot_setup(group, word);
+    if (!post && job && protection && settings_text(bank, word, done, sizeof done) > 0) {
+        const u32 now = le32(protection), then = boot_protection(now, one.ours, le32(job), done); for (int i = 0; i < 4; i++) *(volatile u8 *)(protection + i) = then >> 8 * i;
+        if (then != now) puts_("[drive] what PitayaSetup installs is in its place: protected folders are closed\n");
+    }
+    if (one.other) (void)settings_drop(bank, "alt-boot-volume");                /* the choice is done with, whichever of the two starts: macOS saves the settings without it */
+    /* A start with a text console in place of the desktop: only with this argument the keyboard goes there. If there is no room for it, all goes on without */
+    if (!post && settings_once(bank, "pitaya-text")) {
+        static const char keys[] = "hid-legacy-shim=1"; n = 0; while (n < 1023 && line[n]) n++;
+        if (n + sizeof keys <= 1023 && argument(line, keys)) puts_("[drive] macOS: the keyboard goes to the text console, for this start\n");
+    }
     if (settings_drop(bank, "one-time-boot-command") && !post) puts_("[chip] settings: an unknown one-time-boot-command, left out\n");
     /* Every start of an installed macOS on Apple silicon goes through the small system (the kernel's bsdmgroot_bootable): there launchd looks for work that waits, as a data volume still to be filled (.com.apple.templatemigration), and then changes to
-     * the system volume. No argument for that; with -nobsdmgroot the data volume stayed empty. Only after an installation or update Apple's loader has two: from memory, and what to do. Without dyld's cryptex stage there, as that step had run in the second stage */
-    if (post && !argument(line, "-bsdmgroot-ramdisk -post-upgrade dyld_flags=0x9")) return 0;
+     * the system volume. No argument for that; with -nobsdmgroot the data volume stayed empty. Only after an installation or update Apple's loader has two: from memory, and what to do */
+    if (post && !argument(line, "-bsdmgroot-ramdisk -post-upgrade")) return 0;
     write(uuid, (const u8 *)group, 37); write(preboot, (const u8 *)group, 37);
     puts_("[drive] macOS: group "); puts_(group); short_hash(", approval ", nsih); short_hash(", system volume ", system + 16); puts_(sealed ? " (sealed)" : " (NOT sealed)"); puts_(post ? ", first start after the installation\n" : "\n");
-    /* last of all, as this may move the tree behind it */
+    /* last of all, as this may move the tree behind it. The first is a promise: a word for one start is understood, and what macOS saves in this start is there at the next one */
+    u8 *const knows = value(chosen, "pitaya-text", 4); if (knows && !post && one.saves) wle(knows, 1); else e = drop(chosen, "pitaya-text", e);
     if (post) { *end = without(chosen, "boot-object-manifests", e); puts_("[drive] the local policy is not handed on: it is only proposed at this start\n"); return 1; }
     u8 *const manifests = child(chosen, e, "boot-object-manifests");
     if (manifests && value(manifests, "lpol", 16)) {

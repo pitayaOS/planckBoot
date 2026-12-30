@@ -23,11 +23,12 @@ u64 board_memory(const u8 *t, u32 room)
 int board_screen(const u8 *t, u32 room, struct board_screen *s)
 {
     static const char in[] = "framebuffer@"; u32 n = 0; const u8 *v = fdt_value(t, room, in, "format", 16, &n), *r;
-    if (!v || n != 9 || (v[0] != 'a' && v[0] != 'x') || v[1] != '8' || v[3] != '8' || v[5] != '8' || v[7] != '8') return 0;       /* a8r8g8b8 and its like */
+    static const char small[] = "r5g6b5"; s->narrow = v && n == sizeof small; for (u32 i = 0; s->narrow && i < sizeof small; i++) s->narrow = v[i] == (u8)small[i];
+    if (!s->narrow && (!v || n != 9 || (v[0] != 'a' && v[0] != 'x') || v[1] != '8' || v[3] != '8' || v[5] != '8' || v[7] != '8')) return 0;      /* a8r8g8b8 and its like */
     if (!(r = fdt_value(t, room, in, "reg", 16, &n)) || (n != 8 && n != 16)) return 0;
     const u64 bytes = n == 8 ? be32(r + 4) : be64(r + 8); s->at = n == 8 ? be32(r) : be64(r);
     s->width = cell(t, room, in, "width"); s->height = cell(t, room, in, "height"); s->stride = cell(t, room, in, "stride");
-    return s->at && !(s->at & 0xfff) && s->width >= 320 && s->width <= 7680 && s->height >= 200 && s->height <= 4320 && !(s->stride & 3) && s->stride >= 4 * s->width && s->stride <= 65536 && (u64)s->stride * s->height <= bytes;
+    return s->at && !(s->at & 0xfff) && s->width >= 320 && s->width <= 7680 && s->height >= 200 && s->height <= 4320 && !(s->stride & 3) && s->stride >= (s->narrow ? 2 : 4) * s->width && s->stride <= 65536 && (u64)s->stride * s->height <= bytes ? 1 + s->narrow : 0;
 }
 
 char board_stepping(const u8 *t, u32 room)
@@ -78,6 +79,18 @@ int board_radio(const u8 *t, u32 room, const char *alias, const char *name, u8 o
     return any && all != 0xff && !(name[6] == 'm' && (v[0] & 1));               /* local-mac-address: the lowest bit of the first byte stands for a group; local-bd-address has its lowest byte first */
 }
 
+int board_config(const u8 *t, u32 room, u8 out[16])
+{
+    static const char okay[] = "okay"; u32 n = 0; const u8 *v = fdt_value(t, room, "aliases", "blconfig", 128, &n); if (!v || n < 3) return 0;
+    char path[128]; for (u32 i = 0; i < n; i++) { path[i] = v[i]; if (!v[i] != (i == n - 1)) return 0; }
+    if (!(v = at_path(t, room, path, "status", 16, &n)) || n != sizeof okay) return 0;
+    for (u32 i = 0; i < sizeof okay; i++) if (v[i] != (u8)okay[i]) return 0;
+    if (cell(t, room, "reserved-memory", "#address-cells") != 2 || cell(t, room, "reserved-memory", "#size-cells") != 2 || !(v = at_path(t, room, path, "reg", 16, &n)) || n != 16) return 0;
+    const u64 at = be64(v), size = be64(v + 8); if (at < 0x3c000000 || at >= 0x40000000 || !size || size > 65536 || size > 0x40000000 - at) return 0;
+    for (int i = 0; i < 16; i++) out[i] = v[i];
+    return 1;
+}
+int board_from_card(const u8 *t, u32 room) { return cell(t, room, "bootloader", "boot-mode") == 1; }
 u32 board_starts(const u8 *t, u32 room) { const u32 v = cell(t, room, "bootloader", "count"); return v < 256 ? v : 0; }
 
 int board_seed(const u32 *words, u32 count, const u8 *t, u32 room, u64 time, u8 out[256])

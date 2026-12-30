@@ -3,6 +3,7 @@
  * machine-test, for machine.sh:
  *   file <image of a FAT file system>                                    how long planck.txt in it is
  *   copy <image> <its 11 letters> <room> <file to write>                 any file in its root folder
+ *   large <the same>                                                     the same with fat_large()
  *   own <serial number>                                                  the unique-chip-id of a board
  * HARM=<seed>: what is read comes with some wrong bytes */
 #include <fcntl.h>
@@ -26,10 +27,12 @@ int main(int argc, char **argv)
     if (getenv("HARM")) { harm = 1; srand(atoi(getenv("HARM"))); }
     if (!strcmp(argv[1], "own")) { u8 s[32] = { 0 }; memcpy(s, argv[2], strlen(argv[2]) < 32 ? strlen(argv[2]) : 32); printf("%016lx\n", machine_own_id(s)); return 0; }
     int fd = open(argv[2], O_RDONLY), n; if (fd < 0) return 2;
-    struct disk d = { pull, &fd }; const char *name = "PLANCK  TXT"; const int copy = !strcmp(argv[1], "copy"); u32 room = 4096;
+    struct disk d = { pull, &fd }; const char *name = "PLANCK  TXT"; const int large = !strcmp(argv[1], "large"), copy = large || !strcmp(argv[1], "copy"); u32 room = 4096;
     if (copy) { if (argc != 6) return 2; name = argv[3]; room = atoi(argv[4]); }
     u8 *t = malloc(room ? room : 1);                                            /* exactly so much: a byte written behind it is seen */
-    n = fat_file(d, 0, getenv("PART") ? strtoul(getenv("PART"), 0, 0) : (u64)lseek(fd, 0, SEEK_END), name, t, room, block);
+    const u64 most = getenv("PART") ? strtoul(getenv("PART"), 0, 0) : (u64)lseek(fd, 0, SEEK_END);
+    if (large) { void *v; u32 shift = 0; if (posix_memalign(&v, 4096, room + 4096ul)) return 2; n = fat_large(d, 0, most, name, v, room, block, &shift); if (shift >= 4096) { puts("too far behind"); return 1; } if (n > 0) memcpy(t, (u8 *)v + shift, n); free(v); }
+    else n = fat_file(d, 0, most, name, t, room, block);
     if (n < 0) puts(said(n));
     else { if (copy) { FILE *f = fopen(argv[5], "wb"); fwrite(t, 1, n, f); fclose(f); } printf("%d bytes\n", n); }
     free(t); return 0;

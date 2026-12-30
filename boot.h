@@ -8,6 +8,8 @@
 
 /* The volume group in the settings' boot-volume, "<kind>:<container>:<group>", as text and as the 16 bytes of a volume's superblock. 0: right */
 int boot_group(const char *setting, char text[37], u8 bytes[16]);
+/* Whether somebody has chosen another macOS than the usual one: 1, `once` (alt-boot-volume, which Apple's start page writes after a plain click) names another volume group than `usual` (boot-volume). `group`: that one's */
+int boot_other(const char *usual, const char *once, u8 group[16]);
 /* Which of the seven numbers in boop-storage-nonces names the local policy in force: 3, the proposed one, while boop-storage-misc begins with 2, else 1.
  * AppleVPBootPolicy: 0, 1, 4 are the remote, local, recovery policy's in force, 2, 3, 5 the proposed ones */
 int boot_policy_slot(const u8 *misc, int size);
@@ -23,6 +25,11 @@ int root_hash(const u8 *file, u32 size, const char *type, const u8 *ticket, u32 
 int approved(const u8 *file, u32 size, const char *type, const u8 *ticket, u32 ticket_size);
 /* A list of programs that count as Apple's (a trust cache's module, version 2), as strict as the kernel, which panics over a wrong one: version, u8 uuid[16], number, then for each program 20 bytes of its fingerprint and 4 of kind, in rising order. Answers the number; 0: not such a list */
 u32 trust_module(const u8 *m, u64 size);
+/* The flags of System Integrity Protection (lp-sip0) that macOS gets: `now`, the tree's, without the one that lets root write to protected folders. With that one a program that was changed after it was signed still starts. Only if the image has a list of
+ * our own (`ours`), and only once PitayaSetup has written, as `done`, the number of the job that the image has (`job`; 0: none): it installs into such folders, and a new number opens them again */
+u32 boot_protection(u32 now, u32 ours, u32 job, const char *done);
+/* The setting in which PitayaSetup writes that number: pitaya-setup-<the first 8 letters of the volume group>, as the settings are the machine's and there may be more than one macOS on it. 21 letters and the zero */
+void boot_setup(const char *group, char to[22]);
 /* com.apple.os.update-<the first hash>: the snapshot that macOS starts from. 85 bytes with the zero */
 void root_snapshot(const u8 blob[ROOT_HASH], char to[85]);
 void upper_hex(const u8 *from, u32 bytes, char *to);                            /* and a zero */

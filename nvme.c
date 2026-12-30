@@ -58,6 +58,7 @@ int nvme_start(struct nvme *n, u64 registers, void *memory, u64 (*microseconds)(
     const u64 a = (u64)(unsigned long)about;
     if ((e = command(n, ADMIN, (u32[16]){ 6, 0, 0, 0, 0, 0, (u32)a, a >> 32, 0, 0, 1 }))) return e;          /* Identify: the controller */
     n->largest = about[77] && about[77] < 9 ? BLOCK << about[77] : LIST * BLOCK; if (n->largest > LIST * BLOCK) n->largest = LIST * BLOCK;
+    for (int i = 0; i < 20; i++) n->serial[i] = about[4 + i];
     if ((e = command(n, ADMIN, (u32[16]){ 6, 1, 0, 0, 0, 0, (u32)a, a >> 32, 0, 0, 0 }))) return e;          /* Identify: name space 1 */
     const u32 form = le32(about + 128 + 4 * (about[26] & 15));
     n->blocks = le64(about); n->shift = form >> 16 & 0xff;
@@ -99,8 +100,10 @@ const u8 gpt_efi[16] = { 0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0
 static u32 crc(u32 c, const u8 *b, u32 n) { while (n--) { c ^= *b++; for (int i = 0; i < 8; i++) c = c >> 1 ^ (c & 1 ? 0xedb88320 : 0); } return c; }
 
 u64 gpt_bytes;                                                                  /* the size of the partition that gpt_find() has just found */
+static int whole;
 u64 gpt_find(struct disk disk, const u8 *type, u32 skip, u8 *b)
 {
+    whole = 0;
     if (disk.read(disk.context, 0, b, BLOCK)) return 0;
     u8 *h = b + 512; const u32 size = le32(h + 12), told = le32(h + 16);        /* drives with blocks of 512 bytes */
     if (le64(h) != 0x5452415020494645ull || size < 92 || size > 512) return 0;
@@ -118,5 +121,14 @@ u64 gpt_find(struct disk disk, const u8 *type, u32 skip, u8 *b)
             if (same && !skip-- && !found) found = le64(p + 32) * 512;
         }
     }
-    return ~c == sum && found % BLOCK == 0 ? found : 0;
+    whole = ~c == sum; return whole && found % BLOCK == 0 ? found : 0;
+}
+
+int gpt_look(struct disk disk, u8 *b)
+{
+    const u64 mark = 0x5452415020494645ull; int promised = 0; if (disk.read(disk.context, 0, b, BLOCK)) return GPT_UNREAD;
+    for (int i = 0; i < 4; i++) promised |= b[510] == 0x55 && b[511] == 0xaa && b[446 + 16 * i + 4] == 0xee;       /* the old kind of table, which says that there is one of the new kind */
+    if (le64(b + 512) == mark) { (void)gpt_find(disk, gpt_efi, 0, b); return whole ? GPT_WHOLE : GPT_DAMAGED; }
+    if (disk.read(disk.context, BLOCK, b, BLOCK)) return GPT_UNREAD;
+    return le64(b) == mark ? GPT_LARGE : promised ? GPT_DAMAGED : GPT_NONE;
 }

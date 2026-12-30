@@ -68,7 +68,9 @@ check("one that is too long by a letter", test("fresh", f, "a=" + "x" * (room + 
 
 # ---- repeated failure ----
 R, U, F, M = range(4)
-def limit(mark, count, wanted, failed=0, generation=1, record="-", new=""): return test("limit", mark, count, wanted, failed, generation, record, *([new] if new else []))
+def limit(mark, count, wanted, failed=0, generation=1, record="-", new="", **env):
+    """With the number of macos.img behind each note that is one, and without it in the answer"""
+    r = test("limit", mark + " 1234abcd" * bool(re.fullmatch(r"[RUFM]{2} \d+ \d+", mark)), count, wanted, failed, generation, record, *([new] if new else []), **env); return re.sub(r' [0-9a-f]{8}"', '"', r)
 rows = [(("", 1, R), 'RECOVERY "RR 1 1" 0'), (("RR 1 1", 2, U), 'UPDATE "UU 2 2" 0'), (("UU 2 2", 3, F), 'FIRST "FF 3 3" 0'), (("FF 3 3", 4, M), 'MACOS "MM 4 4" 0'), (("MM 4 40", 41, M), 'MACOS "MM 4 41" 0'), (("MM 4 40", 1, M), 'MACOS "MM 1 1" 0'), (("", 0, U, 2), 'UPDATE "" 2'), (("", 0, U, 3), 'RECOVERY "" 3'),
     (("rubbish", 3, U), 'UPDATE "UU 3 3" 0'), (("UU 2 3 4", 5, U), 'UPDATE "UU 5 5" 0'), (("UU 9 3", 5, U), 'UPDATE "UU 5 5" 0'), (("UU", 5, U), 'UPDATE "UU 5 5" 0'), (("UX 1 2", 5, U), 'UPDATE "UU 5 5" 0'), (("UU 1 12345", 5, U), 'UPDATE "UU 5 5" 0'), (("UU -1 3", 5, U), 'UPDATE "UU 5 5" 0'), (("UU 1:3", 5, U), 'UPDATE "UU 5 5" 0'), (("RR 1 11", 12, R), 'RECOVERY "RR 1 12" 11'), (("RR 1 12", 13, R), 'STOP "" 12'), (("", 90, R), 'RECOVERY "RR 90 90" 0'),
     (("UU 1 3", 4, U), 'RECOVERY "UR 4 4" 3'), (("UR 4 4", 5, U), 'RECOVERY "UR 4 5" 1'), (("UR 1 12", 13, U), 'STOP "" 12'), (("UR 4 4", 5, R), 'RECOVERY "RR 5 5" 0'), (("FR 4 4", 5, F), 'FIRST "FF 4 5" 1'), (("FF 1 5", 6, F, 5), 'FIRST "FF 1 6" 5'), (("FF 1 6", 7, F, 6), 'STOP "" 6'), (("", 0, F, 9), 'FIRST "" 9'), (("MM 1 3", 9, M), 'MACOS "MM 1 9" 5'), (("MM 1 3", 10, M), 'STOP "" 6')]
@@ -90,12 +92,23 @@ for memory in (True, False):
     row("macOS, 300 good starts", M, True, 300, "M" * 300); row("macOS dies before it saves", M, False, 30, "MMMMMMx", mark="MM 3 3", count=3); row("Recovery restarts itself for ever", R, True, 40, "R" * 12 + "x")
     row("the power off in between begins anew", U, True, 6, "UUUUUU", power=(2, 4), **U1); row("the first start after a hundred of another system", R, True, 5, "RRRRR", count=100)
 for (name, _, _, _, want, _), have in zip(rows, all_of(lambda r: series(*r[:4], **r[5]), rows)): check(name, have, want)
+def chosen(how):
+    """Somebody has chosen B in the 40th start, in place of A, the usual one. How each start after it comes about: + a restart, 2 one that the firmware counts twice, 3 with another system in between, | the power was off; and s, its kernel saves the settings, or n. Which of the two starts"""
+    mark, count, choice, out = "MM 4 40", 40, True, ""
+    for by, saves in how.split():
+        count = 1 if by == "|" else count + (1 if by == "+" else int(by)); out += "B" if choice and test("next", mark + " 1234abcd", count) == "1" else "A"
+        if saves == "s": mark = limit(mark, count, M).split('"')[1]; choice = False
+    return out
+check_all("a macOS that was chosen: once, twice at most if it saves nothing, never after the power was off", [(h, chosen(h), want) for h, want in (("+s +s", "BA"), ("2s +s", "BA"), ("2s 2s 2s", "BAA"), ("+n +n +n +n", "BBAA"), ("2n +n +n", "BAA"), ("2n 2n", "BA"), ("+n +s +s", "BBA"), ("|n |n |n", "AAA"), ("+n |n |n", "BAA"), ("+n |s +s", "BAA"), ("+n +n |n +n", "BBAA"), ("3n +n", "AA"), ("3s +s", "AA"))])
+check_all("and without a note that can be read", [(m, test("next", m, 41), "0") for m in ("", "rubbish", "MM 4 40", "MM 4 40 1234abce", "MM 4 41 1234abcd", "MM 4 99 1234abcd")]); check("no count of the firmware", test("next", "MM 4 40 1234abcd", 0), "0")
+check("another macos.img begins to count anew: by the note, and by the record", (limit("MM 1 1", 9, M), limit("MM 1 1", 9, M, IMAGE="1234abce"), limit("", 5, M, 0, 9, "-", T + "/i"), limit("", 6, M, 0, 9, T + "/i"), limit("", 6, M, 0, 9, T + "/i", IMAGE="0")), ('STOP "" 7', 'MACOS "MM 9 9" 0', 'MACOS "MM 5 5" 0', 'MACOS "MM 5 6" 1', 'MACOS "MM 6 6" 0'))
+check("notes without that number, or with half of one, as an older planckBoot leaves them", [test("limit", m, 9, M, 0, 1, "-").split()[-1] for m in ("MM 1 1 ", "MM 1 1 1234abc", "MM 1 1 1234abcd1", "MM 1 1 1234ABCD", "MM 1 1  1234abcd", "MM 1 1:1234abcd", "MM 1 1 1234abcd")], ["0"] * 6 + ["7"])
 check("no count of the firmware: the settings' own story", "".join(limit("", 0, U, k)[0] for k in range(5)), "UUURR"); limit("", 5, U, 0, 9, "-", T + "/r"); check("the record of the start before", limit("", 6, U, 0, 9, T + "/r"), 'UPDATE "UU 5 6" 1')
 check("a record from before another save", limit("", 6, U, 0, 10, T + "/r"), 'UPDATE "UU 5 6" 1'); check("a record of an earlier start", limit("", 7, U, 0, 9, T + "/r"), 'UPDATE "UU 7 7" 0'); check("a record, but no count", limit("", 0, U, 0, 9, T + "/r"), 'UPDATE "" 0'); d = open(T + "/r", "rb").read()
 def bent(i): open(f"{T}/s{i}", "wb").write(d[:i] + bytes([d[i] ^ 4]) + d[i + 1:]); return f"byte {i}", limit("", 6, U, 0, 9, f"{T}/s{i}"), 'UPDATE "UU 6 6" 0'
 check_all("a damaged record is none", all_of(bent, range(len(d))))
 def sealed(at, v): b = d[:at] + struct.pack("<I", v) + d[at + 4:-4]; open(T + "/s", "wb").write(b + struct.pack("<I", zlib.crc32(b))); return limit("", 6, U, 0, 9, T + "/s")
-check_all("a whole record of a kind that does not exist", [(at, sealed(at, v), want) for at, v, want in ((16, U, 'UPDATE "UU 5 6" 1'), (16, 4, 'UPDATE "UU 6 6" 0'), (20, 4, 'UPDATE "UU 6 6" 0'), (20, 0xFFFFFFFF, 'UPDATE "UU 6 6" 0'))])
+check_all("a whole record of a kind that does not exist", [(at, sealed(at, v), want) for at, v, want in ((20, U, 'UPDATE "UU 5 6" 1'), (20, 4, 'UPDATE "UU 6 6" 0'), (24, 4, 'UPDATE "UU 6 6" 0'), (24, 0xFFFFFFFF, 'UPDATE "UU 6 6" 0'))])
 
 # ---- planck.txt, and a property list ----
 rows = [("settings=chip", 1), ("# a word\n\nsettings=chip \r\n", 1), ("\ufeffsettings=chip\n", 1), ("settings=partition\n", 2), ("settings=partition\t \n#", 2), ("", -1), ("\n\n", -1), ("# nothing\n", -1), ("#settings=chip\n", -1), ("settings=chip\nsettings=chip\n", -1), ("settings=chip\nsettings=partition\n", -1), ("settings=chips\n", -1), ("settings=chi\n", -1), (" settings=chip\n", -1), ("settings=chip\nother=1\n", -1), ("s", -1), ("\udcefsettings=chip", -1), ("\udcef\udcbbsettings=chip", -1), ("\ufeff", -1)]

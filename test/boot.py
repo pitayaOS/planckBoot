@@ -20,6 +20,14 @@ check("nothing more is said", len(said), len(want))
 for spoil, want in (("ticket", "system refused -2"), ("ticket-end", "system refused -2"), ("root", "system refused -2"), ("root-form", "system refused -1"), ("root-size", "system refused -1"), ("base", "base refused -1"), ("list", "trst refused -2 0"), ("list-form", "bstc refused 0 0"), ("list-double", "bstc refused 0 0"), ("list-version", "bstc refused 0 0"), ("list-long", "bstc refused 0 0")):
     img4.write(f"{T}/{spoil}", spoil); check(f"spoilt: {spoil}", [l for l in test("files", f"{T}/{spoil}").split("\n") if "refused" in l], [want])
 long = lambda n: img4.programs("long", n); rows = [("one program", long(1), 1), ("as many as fit into 1 MiB", long(43689), 43689), ("one more", long(43690), 0), ("none", long(0), 0), ("a byte too many", long(5) + b"\0", 0), ("a byte too few", long(5)[:-1], 0), ("nothing", b"", 0)]
+U1, U2 = "01234567-89AB-CDEF-0123-456789ABCDEF", "FEDCBA98-7654-3210-FEDC-BA9876543210"; X = "EF57347C-0000-11AA-AA11-00306543ECAC:11111111-2222-3333-4444-555555555555:"
+check_all("another macOS than the usual one was chosen", [(what, test("other", usual, once), want) for what, usual, once, want in (("another", X + U1, X + U2, "1 " + U2.replace("-", "").lower()), ("the usual one", X + U1, X + U1, "0"), ("the same in small letters", X + U1, X + U1.lower(), "0"), ("the same in another container", X + U1, X.replace("1111", "9999", 1) + U1, "0"),
+    ("nothing chosen", X + U1, "", "0"), ("no usual one", "", X + U2, "0"), ("neither", "", "", "0"), ("half a name", X + U1, X + U2[:-1], "0"), ("the usual one is none", X, X + U2, "0"), ("only the last letter is another", X + U1, X + U1[:-1] + "E", "1 " + U1.replace("-", "").lower()[:-1] + "e"), ("the first one", X + U1, X + "1" + U1[1:], "1 1" + U1.replace("-", "").lower()[1:]))])
+sip = [("done, with a list of ours", "1f7f", 5, 1, "1", "1f7d"), ("another number of five digits", "1f7f", 5, 99999, "99999", "1f7d"), ("closed already", "1f7d", 5, 1, "1", "1f7d"), ("no list of ours", "1f7f", 0, 1, "1", "1f7f"),
+        ("an image without a setup", "1f7f", 5, 0, "0", "1f7f"), ("a new job", "1f7f", 5, 2, "1", "1f7f"), ("an older job", "1f7f", 5, 1, "2", "1f7f"), ("nothing written", "1f7f", 5, 1, "", "1f7f"),
+        *((f"written as {w!r}", "1f7f", 5, 1, w, "1f7f") for w in ("01", " 1", "1 ", "1x", "x1", "-1", "11", "100001", "4294967297"))]
+check_all("protected folders are closed only once the image's own setup is done", [(what, test("protection", *map(str, row)), then) for what, *row, then in sip])
+check("each macOS has a word of its own for it", test("setup", "40E54394-A22A-48A9-8861-08BCCE97729A"), "pitaya-setup-40E54394 ##")
 check_all("lists of other lengths", [(what, test("module", write("module", b)), str(n)) for what, b, n in rows])
 
 # ---- the local policy ----

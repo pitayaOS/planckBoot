@@ -10,6 +10,7 @@ for kind in "32 64 1" "32 300 8" "16 64 4"; do # FAT, MB, sectors in a cluster
     read -r bits size per <<< "$kind"; f=$T/$bits-$size.img; what="FAT$bits, $size MB"; truncate -s "${size}m" "$f"; attach "$f" -nomount; newfs_msdos -F "$bits" -c "$per" -v FIRMWARE "$dev" > /dev/null 2>&1; detach; is "$what, empty" "$(t file "$f")" "no file"
     attach "$f" -nobrowse -mountpoint "$T/m"; for i in $(seq 1 $((bits == 16 ? 20 : 60))); do echo x > "$T/m/a long name to fill the folder $i.txt"; done; mkdir "$T/m/machine"; echo deleted > "$T/m/gone.txt"; rm "$T/m/gone.txt"; : > "$T/m/empty.txt"
     printf '# planckBoot\nsettings=chip\n' > "$T/planck.txt"; cp "$T/planck.txt" "$T/m/"
+    printf 'the second file' > "$T/m/recovery.img"
     mkdir "$T/m/a-folder-of-a-long-name"; echo x > "$T/m/gone-for-good.long"; echo x > "$T/m/taken-away-and-made-again.x"; rm "$T/m/gone-for-good.long" "$T/m/taken-away-and-made-again.x"
     for l in brcmfmac43455-sdio.bin.old brcmfmac43455-sdio.bin brcmfmac43455-sdio.clm_blob brcmfmac43455-sdio.txt BCM4345C0.hcd thirteen-long of-twenty-six-letters-in-it taken-away-and-made-again.x; do tr 'A-Z' 'a-z' <<< "$l" > "$T/m/$l"; done
     python3 -B - "$T/long" "$T/m" <<'P'
@@ -21,13 +22,15 @@ P
     detach; is "$what, a file in a full folder" "$(t file "$f")" "27 bytes"; is "$what, taken out" "$(t copy "$f" "PLANCK  TXT" 1024 "$T/out")" "27 bytes"; same "$what, the same bytes" "$T/out" "$T/planck.txt"
     for l in "brcmfmac43455-sdio.bin" "BRCMFMAC43455-SDIO.CLM_BLOB" "BCM4345C0.hcd" "thirteen-long" "of-twenty-six-letters-in-it" "taken-away-and-made-again.x"; do is "$what, a long name: $l" "$(t copy "$f" "$l" 99 "$T/out"), $(head -1 "$T/out")" "$((${#l} + 1)) bytes, $(tr 'A-Z' 'a-z' <<< "$l")"; done
     is "$what, long names that are not there" "$(for l in brcmfmac43455-sdio.bi brcmfmac43455-sdio.bin2 "$(printf 'x%.0s' {1..65})" gone-for-good.long a-folder-of-a-long-name; do t copy "$f" "$l" 99 "$T/out"; done | sort | uniq -c | tr -s ' ')" " 5 no file"
+    is "$what, recovery.img, for which macOS writes a short name alone" "$(t large "$f" RECOVERYIMG 99 "$T/out"), $(cat "$T/out")" "15 bytes, the second file"
     n=$(stat -f %z "$T/long"); is "$what, a long file in pieces" "$(t copy "$f" "LONG    BIN" "$n" "$T/out")" "$n bytes"; same "$what, the same bytes" "$T/out" "$T/long"; is "$what, room for one byte less" "$(t copy "$f" "LONG    BIN" $((n - 1)) "$T/out")" "too long"
+    is "$what, the same in one go" "$(t large "$f" "LONG    BIN" "$n" "$T/out")" "$n bytes"; same "$what, the same bytes" "$T/out" "$T/long"; is "$what, small and empty files, none, and room for one byte less" "$(t large "$f" "PLANCK  TXT" 27 "$T/out"), $(t large "$f" "EMPTY   TXT" 0 "$T/out"), $(t large "$f" gone-for-good.long 99 "$T/out"), $(t large "$f" "LONG    BIN" $((n - 1)) "$T/out")" "27 bytes, 0 bytes, no file, too long"
     is "$what, an empty file" "$(t copy "$f" "EMPTY   TXT" 0 "$T/out")" "0 bytes"; is "$what, a folder, a deleted file and the volume's own name are no files" "$(t copy "$f" "MACHINE    " 99 "$T/out"), $(t copy "$f" "GONE    TXT" 99 "$T/out"), $(t copy "$f" "FIRMWARE   " 99 "$T/out")" "no file, no file, no file"
 done
 # ---- chains that are not as they should be ----
 for f in 32-64 16-64; do
     n=$(python3 -B "$H/chain.py" "$T/$f.img" "LONG    BIN" pieces); [ "$n" -ge 20 ] && echo "right: FAT${f%-*}: the long file really lies in many pieces ($n)" || { echo "WRONG: FAT${f%-*}: the long file lies in $n pieces only, so this proves little"; bad=1; }
-    while read -r which new want what; do [ "$f" = 32-64 ] || [ "$which" != high ] || continue; cp "$T/$f.img" "$T/x.img"; python3 -B "$H/chain.py" "$T/x.img" "LONG    BIN" "$which" "$new"; is "FAT${f%-*}: $what" "$(t copy "$T/x.img" "LONG    BIN" 1000000 "$T/out")" "${want/_/ }"; done <<'E'
+    while read -r which new want what; do [ "$f" = 32-64 ] || [ "$which" != high ] || continue; cp "$T/$f.img" "$T/x.img"; python3 -B "$H/chain.py" "$T/x.img" "LONG    BIN" "$which" "$new"; is "FAT${f%-*}: $what" "$(t copy "$T/x.img" "LONG    BIN" 1000000 "$T/out"), $(t large "$T/x.img" "LONG    BIN" 1000000 "$T/out")" "${want/_/ }, ${want/_/ }"; done <<'E'
 5 0xfffffff damaged a chain that ends before the file does
 5 0 damaged a chain that goes on in an empty cluster
 5 1 damaged a chain that goes on in no cluster
@@ -39,5 +42,5 @@ is "a file system that says more than its partition holds" "$(PART=$((60 << 20))
 truncate -s 1m "$T/zero"; is "no file system" "$(t file "$T/zero")" "no FAT"; head -c 1000 "$T/zero" > "$T/short"; is "a drive that does not read" "$(t file "$T/short")" "not read"
 # The way in which it is made may never change: a board would become another machine
 for s in 0123456789abcdef 10000000ABCDEF01 12345678; do is "ID of the serial number $s" "$(t own "$s")" "$(python3 -I -c 'import hashlib, sys; print("%016x" % int.from_bytes(hashlib.sha256(b"unique-chip-id of a board, 1\0" + sys.argv[1].lower().encode()).digest()[:8], "little"))' "$s")"; done
-one() { local f; for f in 32-64 16-64; do HARM=$1 "$T/t" copy "$T/$f.img" "LONG    BIN" 500000 "$T/out$1" > "$T/o$1" 2>&1 && HARM=$1 "$T/t" file "$T/$f.img" > "$T/o$1" 2>&1 || { echo "WRONG: damaged $f, seed $1"; head -5 "$T/o$1"; return 1; }; done; rm -f "$T/out$1" "$T/o$1"; }
+one() { local f; for f in 32-64 16-64 32-300; do HARM=$1 "$T/t" copy "$T/$f.img" "LONG    BIN" 500000 "$T/out$1" > "$T/o$1" 2>&1 && HARM=$1 "$T/t" large "$T/$f.img" "LONG    BIN" 500000 "$T/out$1" > "$T/o$1" 2>&1 && HARM=$1 "$T/t" file "$T/$f.img" > "$T/o$1" 2>&1 || { echo "WRONG: damaged $f, seed $1"; head -5 "$T/o$1"; return 1; }; done; rm -f "$T/out$1" "$T/o$1"; }
 harm "damaged file systems, no bad access" 400 one; end

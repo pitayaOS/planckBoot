@@ -9,6 +9,10 @@
 tree() { python3 -B "$H/fdt.py" "$T/tree" "$@"; { "$T/b" "$T/tree" 2>&1 || true; } | head -3; }; part() { local w=$1; shift; tree "$@" | sed -E "s/.*($w [^ ]*).*/\1/"; } # one word of the answer, and what stands behind it
 N="serial 0123456789abcdef address 020304050607"; S="screen e9000000 1280 720 5120"
 is "a board of 4 GB, D0" "$(tree)" "memory 100000000 $S stepping d starts 1 $N seed 1 2 1 good"; is "8 GB, C0, the 7th start" "$(tree end=0x200000000 stepping=c0 count=7)" "memory 200000000 $S stepping c starts 7 $N seed 1 2 1 good"
+is "a screen with 16 bits is told from none, with 32, and one that is too small for its width" "$(for w in "format=r5g6b5 stride=3840 width=1920 height=1080" format=a8r8g8b8 without=framebuffer "format=r5g6b5 stride=2000 width=1280" format=r5g6b6 format=r5g6b; do NARROW=1 tree $w; done | tr '\n' ' ')" "2 1 0 0 0 0 "; is "a text on a screen with 16 bits" "$("$T/b" narrow 2>&1 | head -3)" "fine"
+config() { CONFIG=1 tree "$@"; }; is "where the bootloader's settings lie" "$(config)" "000000003fd237c00000000000000045"; is "up to the end of the firmware's memory, and the longest" "$(config config-at=0x3fff0000 config-size=65536)" "000000003fff00000000000000010000"
+is "settings that are not taken: switched off, without a length, too long, over the end, elsewhere, so far that it runs over, other cells, no such node, no alias, a node that has another name" "$(for w in config-status=disabled config-size=0 config-size=65537 "config-at=0x3fffffff config-size=2" config-at=0x40000000 config-at=0x3bffffff config-at=0xffffffffffffffff config-size=0xffffffffffffffff config-cells=1 config-path=/reserved-memory/nvram@2 without=blconfig config-path=reserved-memory config-path=/ long=reg; do config $w; done | sort | uniq -c | tr -s ' ')" " 14 none"
+for m in "6 0 the NVMe drive" "1 1 the SD card" "4 0 a USB drive" "0 0 nothing named" "257 0 another number"; do read -r mode want what <<< "$m"; is "started from $what: is the SD card the drive?" "$(CARD=1 tree boot-mode="$mode")" "$want"; done
 is "a tree that no firmware has filled in" "$(tree without=all stepping=c0)" "memory 100000000 screen none stepping c starts 0 serial none address none seed 0 1 0 good"
 while read -r arguments what want; do is "$what: $arguments" "$(part "$what" ${arguments//,/ })" "$what $want"; done <<'E'
 end=0x80000000 memory 80000000
@@ -70,6 +74,11 @@ python3 -B "$H/fdt.py" "$T/tree" end=0x200000000; one() { HARM=$1 "$T/b" "$T/tre
 
 # ---- the screen ----
 for s in "1920 1080" "640 480" "3840 2160" "320 200" "1366 768"; do read -r w h <<< "$s"; is "text on a screen of $w by $h" "$({ "$T/b" screen "$w" "$h" "$T/s.ppm" 2>&1 || true; } | head -5)" "fine"; [ -z "${SCREEN:-}" ] || [ "$w" != 1920 ] || cp "$T/s.ppm" "$SCREEN"; done
+
+mark=fine; [ -e "$H/../mark/mark.h" ] || mark=black
+for s in "1920 1080" "640 480" "3840 2160" "320 200" "1366 768"; do read -r w h <<< "$s"; is "the mark on a screen of $w by $h" "$({ "$T/b" mark "$w" "$h" "$T/m.ppm" 2>&1 || true; } | head -5)" "$mark"; [ -z "${MARK:-}" ] || [ "$w" != 1920 ] || cp "$T/m.ppm" "$MARK"; done
+for s in "1920 1080" "640 480" "3840 2160" "7680 4320"; do read -r w h <<< "$s"; is "twice as large, for Recovery, over the first one: $w by $h" "$({ SCALE=2 "$T/b" mark "$w" "$h" "$T/m.ppm" 2>&1 || true; } | head -5)" "$mark"; [ -z "${MARK2:-}" ] || [ "$w" != 1920 ] || cp "$T/m.ppm" "$MARK2"; done
+sed 's,mark/mark.h,mark/none.h,' "$H/../screen.c" > "$H/../screen-$$.c"; "${cc[@]}" -o "$T/b0" "$H/board-test.c" "$H/../board.c" "$H/../machine.c" "$H/../settings.c" "$H/../screen-$$.c"; rm -f "$H/../screen-$$.c"; is "without a mark: black" "$({ "$T/b0" mark 1920 1080 "$T/m.ppm" 2>&1 || true; } | head -5)" "black"
 
 # ---- Recovery: a disk as Apple's is, with a partition table, one container that begins at the sector 34, and a volume. 23 MiB and a half, so that its last piece is short ----
 truncate -s $((48148 * 512)) "$T/disk"

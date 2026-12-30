@@ -22,6 +22,13 @@ int boot_group(const char *s, char text[37], u8 bytes[16])
     text[36] = 0; return 0;
 }
 
+int boot_other(const char *usual, const char *once, u8 group[16])
+{
+    char text[37]; u8 g[16]; if (boot_group(usual, text, g) || boot_group(once, text, group)) return 0;
+    int same = 1; for (int i = 0; i < 16; i++) same &= group[i] == g[i];
+    return !same;
+}
+
 int boot_policy_slot(const u8 *misc, int size) { return size > 0 && misc[0] == 2 ? 3 : 1; }
 
 int img4_manifest(const u8 *b, u32 size, u32 *at, u32 *length)
@@ -111,6 +118,19 @@ u32 trust_module(const u8 *m, u64 size)
         if (k == 20 || a[k] > b[k]) return 0;                                   /* twice, or out of order: the kernel would not find what is there */
     }
     return n;
+}
+
+u32 boot_protection(u32 now, u32 ours, u32 job, const char *done)
+{
+    u32 n = 0, i = 0; for (; i < 5 && done[i] >= '0' + !i && done[i] <= '9'; i++) n = 10 * n + done[i] - '0';
+    return ours && job && i && !done[i] && n == job ? now & ~2u : now;          /* CSR_ALLOW_UNRESTRICTED_FS */
+}
+
+void boot_setup(const char *group, char to[22])
+{
+    static const char name[] = "pitaya-setup-"; u32 n = 0; for (; name[n]; n++) to[n] = name[n];
+    for (int i = 0; i < 8; i++) to[n + i] = group[i];
+    to[n + 8] = 0;
 }
 
 void root_snapshot(const u8 blob[ROOT_HASH], char to[85])

@@ -83,29 +83,32 @@ static u32 number(const char **p) { u32 v = 0, n = 0; if (**p == ' ') ++*p; for 
 static char *decimal(char *to, u32 v) { char t[10]; int n = 0; do t[n++] = '0' + v % 10; while (v /= 10); while (n) *to++ = t[--n]; return to; }
 
 static u32 crc(const u8 *b, u32 n) { u32 c = ~0u; while (n--) { c ^= *b++; for (int i = 0; i < 8; i++) c = c >> 1 ^ (c & 1 ? 0xedb88320 : 0); } return ~c; }
-static const char magic[] = "PISTARTS";
-void stage_record(const struct stage_past *now, u32 count, u32 generation, struct stage_record *r)
+static const char magic[] = "PISTART2";
+void stage_record(const struct stage_past *now, u32 count, u32 generation, u32 image, struct stage_record *r)
 {
     for (int i = 0; i < 8; i++) r->magic[i] = magic[i];
-    r->count = count; r->generation = generation; r->meant = now->meant; r->started = now->started; r->times = now->times; r->dead = now->dead; r->sum = crc((const u8 *)r, sizeof *r - 4);
+    r->count = count; r->generation = generation; r->image = image; r->meant = now->meant; r->started = now->started; r->times = now->times; r->dead = now->dead; r->sum = crc((const u8 *)r, sizeof *r - 4);
 }
-int stage_recall(const struct stage_record *r, u32 count, u32 generation, struct stage_past *p)
+int stage_recall(const struct stage_record *r, u32 count, u32 generation, u32 image, struct stage_past *p)
 {
     for (int i = 0; i < 8; i++) if (r->magic[i] != (u8)magic[i]) return 0;
-    if (r->sum != crc((const u8 *)r, sizeof *r - 4) || r->meant > STAGE_MACOS || r->started > STAGE_MACOS || !count || r->count + 1 != count) return 0;
+    if (r->sum != crc((const u8 *)r, sizeof *r - 4) || r->meant > STAGE_MACOS || r->started > STAGE_MACOS || !count || r->count + 1 != count || r->image != image) return 0;
     *p = (struct stage_past){ r->meant, r->started, r->times + 1, r->generation == generation ? r->dead + 1 : 0 }; return 1;
 }
 
-void stage_read_note(const char *mark, u32 count, struct stage_past *p)
+void stage_read_note(const char *mark, u32 count, u32 image, struct stage_past *p)
 {
     *p = (struct stage_past){ -1, -1, 0, 0 }; const int meant = mark[0] ? letter(mark[0]) : -1, started = meant < 0 ? -1 : letter(mark[1]); if (started < 0) return;
-    const char *q = mark + 2; const u32 a = number(&q), b = number(&q); if (*q || !a || a > b || b >= count) return;       /* the last: the power was off since then */
+    const char *q = mark + 2; const u32 a = number(&q), b = number(&q); u32 its = 0; int n = 0; if (*q != ' ') return;
+    for (q++; n < 8; n++, q++) { const int c = *q >= '0' && *q <= '9' ? *q - '0' : *q >= 'a' && *q <= 'f' ? *q - 'a' + 10 : -1; if (c < 0) return; its = its << 4 | c; }
+    if (*q || its != image || !a || a > b || b >= count) return;       /* the last: the power was off since then */
     *p = (struct stage_past){ meant, started, count - a, count - b - 1 };
 }
-void stage_note(const struct stage_past *now, u32 count, char note[32])
+int stage_next(const struct stage_past *p) { return p->meant >= 0 && p->dead < 2; }
+void stage_note(const struct stage_past *now, u32 count, u32 image, char note[32])
 {
     char *q = note; note[0] = 0; if (!count) return;
-    *q++ = letters[now->meant]; *q++ = letters[now->started]; *q++ = ' '; q = decimal(q, now->times < count ? count - now->times : 1); *q++ = ' '; q = decimal(q, count); *q = 0;
+    *q++ = letters[now->meant]; *q++ = letters[now->started]; *q++ = ' '; q = decimal(q, now->times < count ? count - now->times : 1); *q++ = ' '; q = decimal(q, count); *q++ = ' '; for (int i = 28; i >= 0; i -= 4) *q++ = "0123456789abcdef"[image >> i & 15]; *q = 0;
 }
 
 int stage_limit(const struct stage_past *p, int wanted, u32 failed, u32 *came, struct stage_past *now)

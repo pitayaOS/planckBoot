@@ -15,6 +15,12 @@ head:   msr     daifset, #15
         adr     x20, table
         adr     x0, hello
         bl      say
+        ic      iallu                           /* instructions through their cache: everything that goes over the memory is ten times as quick. Data stays without one */
+        dsb     sy
+        mrs     x0, sctlr_el2
+        orr     x0, x0, #0x1000
+        msr     sctlr_el2, x0
+        isb
         ldp     w21, w22, [x20, #8]             /* pieces, gaps */
         ldp     x23, x24, [x20, #16]            /* entry, boot arguments */
         add     x25, x20, #32                   /* where the table is read */
@@ -89,11 +95,10 @@ filled: adr     x0, good
         isb
         mov     x0, x28
         mov     x1, x24
-        ldr     x9, =(PLANCKBOOT + 0x40)        /* one.c, handoff() */
+        mov     x2, x23
+        ldr     x9, =(PLANCKBOOT + 0x40)        /* one.c, handoff(): it answers which kernel starts, by its entry and its boot arguments */
         blr     x9
         dsb     sy
-        mov     x0, x23
-        mov     x1, x24
         ldr     x9, =(PLANCKBOOT + 0x20)        /* launch.c, enter() */
         br      x9
 

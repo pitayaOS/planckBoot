@@ -57,6 +57,24 @@ isc $(row 1 1)+$(row 1 2)
 image $(row 5 1)+$(row 5 2)
 apfs $(row 4 1)+$(row 4 2) $(row 6 1) $(row 7 1)"; is "the partitions" "$(t parts "$T/drive")" "$want"; is "no partition table" "$(t parts "$T/empty" | tr -d '\n')" "efiiscimageapfs"
 head -c 1048576 "$T/drive" > "$T/table"; is "the table alone" "$(t parts "$T/table")" "$want"
+{ head -c 4096 /dev/zero; dd if="$T/table" bs=512 skip=1 count=128 2> /dev/null; } > "$T/large"; is "a drive with sectors of 4096 bytes" "$(t kind "$T/large") $(t parts "$T/large" | tr -d '\n')" "large efiiscimageapfs"
+python3 -B "$H/gpt.py" "$T/others" apfs="$T/empty" > /dev/null
+python3 -I - "$T" <<'E'
+import sys
+T = sys.argv[1]; row = lambda kind: bytes((0, 0, 2, 0, kind, 0, 0, 0)) + (2048).to_bytes(4, "little") + (1 << 20).to_bytes(4, "little"); mbr = lambda *kinds: b"\xfa" * 446 + b"".join(map(row, kinds)).ljust(64, b"\0") + b"\x55\xaa"
+open(T + "/linux", "wb").write(mbr(0x0c, 0x83).ljust(1 << 20, b"\0")); open(T + "/promised", "wb").write(mbr(0xee).ljust(1 << 20, b"\0")); open(T + "/short", "wb").write(bytes(4096)); b = bytearray(open(T + "/table", "rb").read())
+for name, at in (("head", 512 + 40), ("rows", 1024 + 60)): c = bytearray(b); c[at] ^= 1; open(f"{T}/{name}", "wb").write(c)
+E
+looks() { while read -r f want what; do is "$what" "$(t kind "$T/$f")" "$want"; done; }; looks <<'E'
+table whole a drive of ours
+others whole a sound table without our partition
+linux none a card with Linux on it is not called damaged
+empty none a blank drive
+promised damaged a table that is gone, though the drive says that it has one
+head damaged a wrong byte in its head
+rows damaged a wrong byte in its rows
+short unread a drive that does not read
+E
 while read -r at what; do cp "$T/table" "$T/bent"; printf '\x7b' | dd of="$T/bent" bs=1 seek="$at" conv=notrunc 2> /dev/null; is "a wrong byte: $what" "$(t parts "$T/bent" | tr -d '\n')" "efiiscimageapfs"; done <<'E'
 1057 where the first partition begins
 1160 the kind of the second

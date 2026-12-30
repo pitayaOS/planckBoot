@@ -1,6 +1,6 @@
 /* Copyright 2026 Alex Garcia
  * SPDX-License-Identifier: Apache-2.0
- * handoff-test <flattened tree of the firmware, or -> <Apple's tree> <tree to write>, for pack-test.py: the bootloader's settings go from one tree into the other (handoff.c); it says how many. HARM=<seed>: some bytes of the firmware's tree are other ones; HARM_APPLE=<seed>: of Apple's */
+ * handoff-test <flattened tree of the firmware, or -> <Apple's tree> <tree to write>, for pack-test.py: the bootloader's settings go from one tree into the other (handoff.c); it says how many. scale <Apple's tree>: how large Recovery's first page is. HARM=<seed>: some bytes of the firmware's tree are other ones; HARM_APPLE=<seed>: of Apple's */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,9 +15,10 @@ static u8 *load(const char *name, h32 *size, const char *harm)                  
 }
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "scale")) { h32 n; u8 *const t = load(argv[2], &n, "HARM_APPLE"); printf("%u\n", recovery_scale(t, n)); free(t); return 0; }
     if (argc != 4) return 2;
     h32 room = 0, size; u8 *const fdt = strcmp(argv[1], "-") ? load(argv[1], &room, "HARM") : 0, *const tree = load(argv[2], &size, "HARM_APPLE"); const h32 before = size;
-    const int n = hand_off(fdt, room, tree, &size); if (size > before) { puts("WRONG: longer than before"); return 1; }
+    static const u8 region[17] = "0123456789abcdef"; const int n = hand_off(fdt, room, getenv("REGION") ? region : 0, tree, &size); if (size > before) { puts("WRONG: longer than before"); return 1; }
     for (h32 i = size; i < before; i++) if (tree[i]) { puts("WRONG: something is left behind its end"); return 1; }
     FILE *f = fopen(argv[3], "wb"); fwrite(tree, 1, size, f); fclose(f); free(fdt); free(tree); printf("%d\n", n); return 0;
 }

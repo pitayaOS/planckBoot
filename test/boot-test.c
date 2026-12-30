@@ -79,6 +79,9 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "files")) { files(argv[2]); return 0; }
     if (!strcmp(argv[1], "policy")) { policy(argv[2]); return 0; }
     if (!strcmp(argv[1], "module")) { u32 n; u8 *m = load("", argv[2], &n); printf("%u\n", trust_module(m, n)); free(m); return 0; }
+    if (!strcmp(argv[1], "other") && argc == 4) { u8 o[16] = { 0 }; const int r = boot_other(argv[2], argv[3], o); printf("%d", r); if (r) for (int i = 0; i < 16; i++) printf("%s%02x", i ? "" : " ", o[i]); puts(""); return 0; }
+    if (!strcmp(argv[1], "setup") && argc == 3) { char to[24]; memset(to, '#', sizeof to); boot_setup(argv[2], to); printf("%s %c%c\n", to, to[22], to[23]); return 0; }
+    if (!strcmp(argv[1], "protection") && argc == 6) { printf("%x\n", boot_protection(strtoul(argv[2], 0, 16), atoi(argv[3]), atoi(argv[4]), argv[5])); return 0; }
     char uuid[37]; u8 g[16];
     if (!strcmp(argv[1], "group")) { if (boot_group(argv[2], uuid, g)) puts("refused"); else { printf("%s ", uuid); show("bytes", g, 16); } return 0; }
     static u8 bank[SETTINGS_BANK], nonces[112], misc[24], h[48]; u32 index, generation; char text[1024], hex[97];

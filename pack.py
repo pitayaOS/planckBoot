@@ -5,17 +5,25 @@
 
   pack.py --kernel <kernel collection> --loader <what build.sh made> --recovery <tree.dts> --update <tree.dts> --macos <tree.dts> --build <build of macOS, e.g. 25G450> <macos.img to write>
 
+--recovery-kernel: a kernel collection of its own for Recovery and the installer's second stage. Then there are two files: recovery.img, beside macos.img, has these two stages, and planckBoot reads it only when it needs them.
+Without --recovery and --update macos.img alone is made, for a recovery.img that is there already.
 --build is the build that the collection's drivers are for: planckBoot does not start the installer's second stage if Apple has sent another one; an installed macOS is not compared. --add-recovery, --add-update, --add-first, --add-macos: more boot arguments for that stage, with an equals sign, as they begin with a dash: --add-macos="-v".
 --trust-cache: a list of the programs that macOS shall trust although they are not Apple's; with it the installed macOS checks programs' signatures.
+--restore-version: RestoreLongVersion in RestoreVersion.plist of the macOS that is installed. Apple's start page needs it to start another system than Recovery (Using.md).
+--setup: the number of PitayaSetup's job. With --trust-cache, macOS's protected folders are closed as soon as the settings say pitaya-setup-<the first 8 letters of its volume group>=<this number>.
+--text: a start shows its text on the screen and on the serial line, for developers; without it the screen shows planckBoot's mark.
 --adtc: where adtc is, which turns a .dts into Apple's form of a device tree (github.com/pitayaOS/adtc); --cc: a compiler for bare AArch64; --time: seconds since 1970, for the same image twice.
 Nothing of a board goes in: its numbers, its memory and its screen are left empty, and planckBoot fills them in at each start."""
 import argparse, os, re, struct, subprocess, sys, tempfile, time, zlib
 
+FORM = 2                                         # of recovery.img. Goes up when a planckBoot that knows only the older one would misread it (image.h)
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = 0x43000000                                # where the kernel's memory begins: its virtual base modulo 32 MiB
 HEADER = 0x4000                                  # the collection lies one page behind it
 PRAM = BASE - 0x80000                            # 512 KiB in which the kernel leaves its last words
 LOADER, LOADER_MOST = 0x41000000, 0x70000
+AGREED = b"planckB2"                             # at +0x18 of what build.sh makes: it and head.S fit together (launch.c)
+SECOND_MOST, SECOND_TOP = 0x10000000, 0xC0000000 - 0x1004000      # the largest recovery.img that planckBoot reads, and how far it may reach in the memory (one.c, other())
 CPU_ENTRY = LOADER + 0x30                        # cores 1 to 3 start here (secondary.S)
 PAGE, STRETCH, PIECE = 0x4000, 0x10000, 0x100000
 SCREEN = (0x3F400000, 0, 7680, 1920, 1080, 32)   # only if the firmware names none: address, -, bytes in a row, width, height, bits
@@ -28,13 +36,19 @@ APPROVED = {"chosen": {"boot-nonce": 8, "boot-manifest-hash": 48}, "chosen/secur
 INSTALLED = {"chosen": {"apfs-preboot-uuid": 37, "boot-objects-path": 140, "root-snapshot-name": 85}, "chosen/secure-boot-hashes": {"system-volume-auth-blob": 208, "base-system-volume-auth-blob": 208},
              "chosen/asmb": {"lp-nsih": 48, "lp-lpnh": 48, "lp-rpnh": 48, "lp-spih": 48, "lp-stng": 8, "lp-smb0": 4, "lp-smb1": 4, "lp-smb2": 4, "lp-hrlp": 1}}
 RADIO = {"cyw43455": {"local-mac-address": 6, "firmware": 48}, "bluetooth": {"local-bd-address": 6, "firmware": 16}}
+# The node of the partition PitayaNOR, which can stand in for the flash chip, and what goes into /chosen with it; a tree without that node knows only the chip
+STORE = {"memory": 16, "drive-serial": 40, "disk-uuid": 16, "partition-uuid": 16, "partition-start": 8, "partition-size": 8, "store-id": 16, "layout-version": 4, "state": 4, "reason": 128}
+CHOICE = {"pitaya-nor-owner": 16, "nor-choice": 128}
 NEEDED = {"recovery": [EVERY], "update": [EVERY, APPROVED], "macos": [EVERY, APPROVED, INSTALLED]}
 CLOCKS = ("timebase-frequency", "fixed-frequency")
 
-# What every stage gets, and what each has beside it. UNCHECKED switches macOS's check of program signatures off (Using.md, Security)
-COMMON = "debug=0xa serial=3 -noprogress -v cpus=4 -no_sigsys fips_mode=0x40 -wdt-no-iokit dk=0 wdt=-1 vcmirror=0 bcm2712-full-clocks=1"
-STAGES = {"recovery": "dyld_flags=0x9 bcm2712-display-dark=0", "update": "dyld_flags=0x9 -restore rd=md0", "first": "", "macos": "serial_restart=1 hevc=decoder iommu=decoder v3dmetal=2 v3dgl=1"}
+# What every stage gets, and what each has beside it. UNCHECKED switches macOS's check of program signatures off (Using.md, Security). Only the everyday start does without: Apple's small system runs scripts that are in none of its lists
+COMMON = "bcm2712-full-clocks=1"
+# WAITING: Apple's watchdogs do not end a start of Recovery or of the installer, whose services stay busy for ever
+WAITING = "-wdt-no-iokit wdt=-1"
+STAGES = {"recovery": f"{WAITING} bcm2712-display-dark=0", "update": f"{WAITING} -restore rd=md0", "first": "", "macos": ""}
 
+TEXT = "serial=3 -noprogress -v"                 # with --text: planckBoot and the kernel write on the screen, the kernel also on the serial line
 UNCHECKED = "amfi_get_out_of_my_way=1 amfi_allow_any_signature=1"
 OWN_ROOM = 0x1000                                # at the end of TRUST_ROOM, for a list of programs that are not Apple's (fetch.c)
 
@@ -44,6 +58,8 @@ def own_list(path):
     b = open(path, "rb").read(); n = struct.unpack_from("<I", b, 20)[0] if len(b) >= 48 else 0; rows = [b[24 + 24 * i:44 + 24 * i] for i in range(min(n, OWN_ROOM))]
     if not n or struct.unpack_from("<I", b)[0] != 2 or len(b) != 24 + 24 * n or len(b) > OWN_ROOM or any(x >= y for x, y in zip(rows, rows[1:])): sys.exit(f"{path} is no trust cache of version 2 with 1 to {(OWN_ROOM - 24) // 24} programs in rising order")
     return b
+
+def common(o): return f"{COMMON} {TEXT if o.text else ''}".strip()
 
 def up(n, to=PAGE): return (n + to - 1) & ~(to - 1)
 def u32(*v): return struct.pack(f"<{len(v)}I", *v)
@@ -87,12 +103,25 @@ def placeholders(node, path=""):
     """The paths of those that are left"""
     return [path + p[0] for p in node[0] if p[2]] + [x for c in node[1] for x in placeholders(c, f"{path}{title(c)}/")]
 
+def has_store(root): return any(title(c) == "pitaya-nor" for c in root[1])
+
 def tree(o, stage, folder, *places):
     """The tree of one stage, as the kernel gets it"""
     source, encoded = os.path.abspath(getattr(o, stage)), f"{folder}/{stage}.adt"
     if subprocess.run([o.adtc, "-q", "-I", "dts", "-O", "adt", "-i", os.path.dirname(source), "-o", encoded, source]).returncode: sys.exit(f"{source}: adtc does not encode it")
     root, _ = read_node(open(encoded, "rb").read())
-    try: fill(root, stage, o.time, *places)
+    try:
+        fill(root, stage, o.time, *places)
+        if o.restore_version:
+            chosen = child(root, "chosen"); m = next((c for c in chosen[1] if title(c) == "manifest-properties"), None)
+            if not m: m = ([["name", b"manifest-properties\0", 0]], []); chosen[1].append(m)
+            m[0][:] = [p for p in m[0] if p[0] != "love"] + [["love", o.restore_version.encode() + b"\0", 0]]
+        if o.meter:                                                                 # one bar on the screen from planckBoot into the kernel. Numbers that count for nothing until planckBoot has written its own
+            names = ("progress-meter-start", "progress-meter-end"); chosen = child(root, "chosen"); chosen[0][:] = [p for p in chosen[0] if p[0] not in names] + [[names[0], b"\xff" * 4, 0], [names[1], bytes(4), 0]]
+        if stage == "macos":                                                        # planckBoot says 1 there, or takes it out
+            chosen = child(root, "chosen"); chosen[0][:] = [p for p in chosen[0] if p[0] != "pitaya-text"] + [["pitaya-text", bytes(4), 0]]
+        if o.setup and stage == "macos":
+            chosen = child(root, "chosen"); chosen[0][:] = [p for p in chosen[0] if p[0] != "pitaya-setup"] + [["pitaya-setup", u32(o.setup), 0]]
     except Wrong as e: sys.exit(f"{source}: {e}")
     return write_node(root)
 def fill(root, stage, now, lists, none, policy):
@@ -112,11 +141,15 @@ def fill(root, stage, now, lists, none, policy):
     if stage == "macos": put(root, "chosen/boot-object-manifests", "lpol", u64(*policy)); put(root, "chosen/boot-object-manifests", "ibot", None)
     else: chosen[1][:] = [c for c in chosen[1] if title(c) != "boot-object-manifests"]
     io = child(root, "arm-io")
-    if stage != "macos": io[1][:] = [c for c in io[1] if title(c) not in ("hevc", "iommu-codec")]      # nobody plays films there
+    if stage != "macos": io[1][:] = [c for c in io[1] if title(c) not in ("hevc", "iommu-codec")]; root[1][:] = [c for c in root[1] if title(c) != "sound"]      # nobody plays films or music there
     parts = {title(c): c for c in io[1]}
     for node, sizes in RADIO.items():                                           # Wi-Fi and Bluetooth, if the tree has them: planckBoot fills them in
         if node in parts:
             for name, size in sizes.items(): put(root, f"arm-io/{node}", name, bytes(size))
+    store = has_store(root)                                                     # planckBoot fills this node in, or takes it out, as planck.txt says at the start
+    for name, size in STORE.items() if store else (): put(root, "pitaya-nor", name, bytes(size))
+    for name, size in CHOICE.items():
+        if find(chosen, name) or (store and name == "pitaya-nor-owner"): put(root, "chosen", name, bytes(size))
     # The chip's stepping, c0 or d0: planckBoot puts the letter in. If the firmware does not say it, "?0" keeps the pins' driver from starting, as the pins of the two differ
     if "gpio" in parts: need(find(parts["gpio"], "pin-layout"), 3, "arm-io/gpio/pin-layout")
     if "gpio" in parts and waits(parts["gpio"], "pin-layout"): put(root, "arm-io/gpio", "pin-layout", b"?0\0")
@@ -155,19 +188,22 @@ def kernel(path):
         if s: memory[place(v):place(v) + n] = data[f:f + n]
     return memory, BASE + place(entry), virtual
 
-def lay_out(o, folder):
-    """All of the kernel's memory: (its bytes, entry, address of the boot arguments)"""
-    memory, entry, virtual = kernel(o.kernel)
+TREES = ("recovery", "update", "macos")          # the first start after the installation has macOS's
+def lay_out(o, folder, collection, stages):
+    """All of the kernel's memory for these stages: (its bytes, entry, address of the boot arguments, the stages' words)"""
+    memory, entry, virtual = kernel(collection)
     def add(b): memory.extend(bytes(-len(memory) % PAGE)); at = BASE + len(memory); memory.extend(b); memory.extend(bytes(-len(memory) % PAGE)); return at, len(b)
-    own = own_list(o.trust_cache); lists, policy = add(bytes(TRUST_ROOM - OWN_ROOM) + own.ljust(OWN_ROOM, b"\0")), add(bytes(POLICY_ROOM)); none, _ = add(bytes(PAGE)); trees = [add(tree(o, s, folder, lists, none, policy)) for s in ("recovery", "update", "macos")]
+    installed = "macos" in stages; own = own_list(o.trust_cache); lists, policy = (add(bytes(TRUST_ROOM - OWN_ROOM) + own.ljust(OWN_ROOM, b"\0")), add(bytes(POLICY_ROOM))) if installed else ((0, 0), (0, 0)); none, _ = add(bytes(PAGE))
+    made = {s: tree(o, s, folder, lists, none, policy) for s in TREES if s in stages}; stores = {has_store(read_node(t)[0]) for t in made.values()}
+    trees = [add(made[s]) if s in made else (0, 0) for s in TREES]; own_tree = next(t for t in reversed(trees) if t[1])
     memory.extend(bytes(max(0, 0x4000000 - len(memory)))); at = BASE + len(memory)
-    line = COMMON.encode(); more = [" ".join(f"{'' if own and s in ('first', 'macos') else UNCHECKED} {STAGES[s]} {getattr(o, 'add_' + s)}".split()).encode() for s in STAGES]
+    line = common(o).encode(); more = [" ".join(f"{'' if own and s == 'macos' else UNCHECKED} {STAGES[s]} {getattr(o, 'add_' + s)}".split()).encode() if s in stages else b"" for s in STAGES]
     if any(len(m) > 255 or len(line) + 1 + len(m) >= 900 for m in more): sys.exit("too many boot arguments")
     if not 0 < len(o.build) < 16: sys.exit("--build: such as 25G450")
     # XNU's boot_args, version 2; the size of the memory stays 0. Behind them planckBoot's table (one.c, struct table)
-    b = struct.pack("<HH4x4Q", 2, 2, virtual - HEADER, BASE, 0, up(at + 1152)) + struct.pack("<6Q8x", *SCREEN) + struct.pack("<QI", virtual - HEADER + trees[2][0] - BASE, trees[2][1]) + line.ljust(1024, b"\0")
+    b = struct.pack("<HH4x4Q", 2, 2, virtual - HEADER, BASE, 0, up(at + 1152)) + struct.pack("<6Q8x", *SCREEN) + struct.pack("<QI", virtual - HEADER + own_tree[0] - BASE, own_tree[1]) + line.ljust(1024, b"\0")
     b = b.ljust(0x800, b"\0") + b"PISTAGES" + b"".join(u64(*t) for t in trees) + b"".join(m.ljust(256, b"\0") for m in more) + o.build.encode().ljust(16, b"\0")
-    memory.extend(b); memory.extend(bytes(-len(memory) % PAGE)); return bytes(memory), entry, at, more
+    memory.extend(b); memory.extend(bytes(-len(memory) % PAGE)); return bytes(memory), entry, at, more, stores
 
 def pieces(memory):
     """What is not zero, in pieces of about 1 MiB; and the gaps, which head.S clears"""
@@ -182,21 +218,46 @@ def pieces(memory):
         at = e
     return [(BASE + a, memory[a:e]) for a, e in runs], gaps
 
+def in_file(parts, before):
+    """Their rows for the table, their bytes, and where these begin in the file: behind the rows and `before` more bytes. Sizes are multiples of 32"""
+    parts = [(to, d + bytes(-len(d) % 32)) for to, d in parts]; at = up(before + 32 * len(parts), 4096); rows, body = b"", bytearray()
+    for to, d in parts: rows += u64(to, at + len(body), len(d), zlib.crc32(d)); body += d + bytes(-len(d) % 4096)
+    return rows, body, at
+
 def head(o, folder):
     subprocess.run([o.cc, "-c", "-march=armv8-a+crc", "-o", f"{folder}/head.o", f"{HERE}/head.S"], check=True)
     subprocess.run([o.cc.removesuffix("gcc") + "objcopy", "-O", "binary", "-j", ".text", f"{folder}/head.o", f"{folder}/head.bin"], check=True); return open(f"{folder}/head.bin", "rb").read()
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("kernel", "loader", "recovery", "update", "macos", "build"): a.add_argument(f"--{name}", required=True)
+    for name in ("kernel", "loader", "macos", "build"): a.add_argument(f"--{name}", required=True)
+    for name in ("recovery", "update", "recovery-kernel"): a.add_argument(f"--{name}")
     for name in STAGES: a.add_argument(f"--add-{name}", default="")
-    a.add_argument("--trust-cache", default=""); a.add_argument("--adtc", default="adtc"); a.add_argument("--cc", default="aarch64-none-elf-gcc"); a.add_argument("--time", type=int, default=int(time.time())); a.add_argument("out"); o = a.parse_args()
-    with tempfile.TemporaryDirectory() as folder: first = head(o, folder); memory, entry, arguments, more = lay_out(o, folder)
+    a.add_argument("--restore-version", default=""); a.add_argument("--setup", type=int, default=0); a.add_argument("--trust-cache", default=""); a.add_argument("--text", action="store_true"); a.add_argument("--adtc", default="adtc"); a.add_argument("--cc", default="aarch64-none-elf-gcc"); a.add_argument("--time", type=int, default=int(time.time())); a.add_argument("out"); o = a.parse_args()
+    if o.restore_version and not re.fullmatch(r"\d+(\.\d+){4},\d+", o.restore_version): a.error("--restore-version is RestoreLongVersion of macOS's RestoreVersion.plist, such as 1.2.345.0.0,0")
+    if o.setup not in range(100000): a.error("--setup is a number from 1 to 99999")
+    if bool(o.recovery) != bool(o.update) or (o.recovery_kernel and not o.recovery): a.error("Recovery and the installer's second stage belong together: --recovery and --update, or neither; --recovery-kernel only with them")
+    second = f"{os.path.dirname(o.out) or '.'}/recovery.img"; small = ("recovery", "update"); stages = ("first", "macos") if o.recovery_kernel or not o.recovery else tuple(STAGES)
+    if o.recovery_kernel and os.path.basename(o.out).lower() == "recovery.img": a.error("recovery.img is the name of the second file: name the first one macos.img")
+    with tempfile.TemporaryDirectory() as folder:
+        o.meter = all(b"progress-meter-start\0" in open(k, "rb").read() for k in (o.kernel, o.recovery_kernel) if k)
+        first = head(o, folder); memory, entry, arguments, more, stores = lay_out(o, folder, o.kernel, stages)
+        if o.recovery_kernel: other = lay_out(o, folder, o.recovery_kernel, small); stores |= other[4]
+    if len(stores) > 1: sys.exit("pitaya-nor has to be in all three trees or in none: an installation begins with one of them and goes on with the others")
     loader = open(o.loader, "rb").read(); parts, gaps = pieces(memory)
     if len(loader) > LOADER_MOST: sys.exit(f"{o.loader} is larger than its place")
-    parts = [(to, d + bytes(-len(d) % 32)) for to, d in [(LOADER, loader)] + parts]; at = up(len(first) + 32 + 32 * len(parts) + 16 * len(gaps), 4096); rows, body = b"", bytearray()
-    for to, d in parts: rows += u64(to, at + len(body), len(d), zlib.crc32(d)); body += d + bytes(-len(d) % 4096)
-    table = struct.pack("<8s2I2Q", b"MACOSIMG", len(parts), len(gaps), entry, arguments) + rows + b"".join(u64(*g) for g in gaps)
-    open(o.out, "wb").write((first + table).ljust(at, b"\0") + body)
-    print(f"{o.out}: {(at + len(body)) / 1e6:.1f} MB in {len(parts)} pieces\nall stages: {COMMON}"); print("\n".join(f"{s}: {m.decode()}" for s, m in zip(STAGES, more)))
+    if loader[0x18:0x20] != AGREED: sys.exit(f"{o.loader} is of another planckBoot than this pack.py: run build.sh again")
+    where = arguments - BASE + 0x800 + 8 + 48 + 4 * 256 + 16; memory = memory[:where] + u32(zlib.crc32(loader, zlib.crc32(memory))) + memory[where + 4:]; parts, gaps = pieces(memory)       # its number, by which planckBoot knows whether the starts before were of this file
+    rows, body, at = in_file([(LOADER, loader)] + parts, len(first) + 32 + 16 * len(gaps))
+    table = struct.pack("<8s2I2Q", b"MACOSIMG", len(parts) + 1, len(gaps), entry, arguments) + rows + b"".join(u64(*g) for g in gaps)
+    whole = (first + table).ljust(at, b"\0") + body; told = f"{o.out}: {(at + len(body)) / 1e6:.1f} MB in {len(parts) + 1} pieces"
+    if o.recovery_kernel:
+        memory, entry, arguments, words, _ = other; parts, gaps = pieces(memory); gaps = gaps[1:]; more = [a or b for a, b in zip(more, words)]      # not the first gap: the kernel's last words are not cleared a second time
+        rows, body, at = in_file(parts, 64 + 16 * len(gaps)); rest = rows + b"".join(u64(*g) for g in gaps); top = up(arguments + 1152)
+        if at + len(body) > SECOND_MOST or top > SECOND_TOP: sys.exit("Recovery's kernel collection is too large")
+        start = lambda s: struct.pack("<8s4I4Q", b"PLANCKRC", FORM, len(parts), len(gaps), s, entry, arguments, top, at + len(body)).ljust(64, b"\0")
+        open(second, "wb").write((start(zlib.crc32(start(0) + rest)) + rest).ljust(at, b"\0") + body); told += "\n" + (f"{second}: {(at + len(body)) / 1e6:.1f} MB in {len(parts)} pieces")
+    elif not o.recovery: told += "\nfor Recovery and the installer planckBoot needs a recovery.img beside it"
+    open(o.out, "wb").write(whole); print(told)                                 # last: nothing new is there if the other file could not be made
+    print(f"all stages: {common(o)}"); print("\n".join(f"{s}: {m.decode()}" for s, m in zip(STAGES, more) if s in stages or o.recovery_kernel))
 if __name__ == "__main__": main()

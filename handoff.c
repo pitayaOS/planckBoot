@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /* handoff.c: /chosen/bootloader of the firmware's own device tree, of this very start, for macOS (PiUtilities asks for it).
  * pack.py leaves a node chosen/bootloader with one property "room" in Apple's tree; here it becomes a node with those of the six
- * properties below that the firmware has, byte for byte, or, if anything at all is wrong with the firmware's tree, it goes away.
+ * properties below that the firmware has, byte for byte, and the place of the bootloader's settings in the memory; or, if anything at all is wrong with the firmware's tree, it goes away.
  * Never /chosen/bootloader/usb (numbers of the owner's drive), never a value of our own ("signed" is missing if the firmware has none).
  * Everything is read and written by bytes: the MMU is off. */
 typedef unsigned char u8; typedef __UINT32_TYPE__ h32; typedef __UINT64_TYPE__ h64;
@@ -80,26 +80,34 @@ static u8 *child(u8 *p, u8 *e, const char *name) {
     for (; n--; c = node_end(c, e, 0)) { const u8 *v = prop(c, "name", &size, 0); if (v && same(v, v + size, name)) return c; }
     return 0;
 }
+/* The size at which Apple draws Recovery's first page, the start options: 2, twice as large as all pages after it; 1 if the display driver in this image sees to it that it is not. Its node in Apple's tree says so */
+static __attribute__((unused)) h32 recovery_scale(u8 *tree, h32 size) {
+    u8 *const e = tree + size, *node; h32 n = 0; const u8 *v;
+    if (!size || !node_end(tree, e, 0) || !(node = child(tree, e, "arm-io")) || !(node = child(node, e, "screen")) || !(v = prop(node, "recovery-scale", &n, 0)) || n != 4) return 2;
+    return le(v) == 1 ? 1 : 2;
+}
 static u8 *add(u8 *p, const char *name, const u8 *v, h32 size) {
     for (int i = 0; i < 32; i++) { *(volatile u8 *)p++ = *name; if (*name) name++; }
     wle(p, size); p += 4;
     for (h32 i = 0; i < ((size + 3) & ~3u); i++) *(volatile u8 *)p++ = i < size ? v[i] : 0;
     return p;
 }
-/* Returns how many properties were handed on (0: the node is gone), or -1 if Apple's tree has no such room; *size is the tree's new length. */
-static int hand_off(const u8 *fdt, h32 fdt_room, u8 *tree, h32 *size) {
+/* Returns how many properties were handed on (0: the node is gone), or -1 if Apple's tree has no such room; *size is the tree's new length. region: 16 bytes for one more, config-region (board_config()), or 0. */
+static int hand_off(const u8 *fdt, h32 fdt_room, const u8 *region, u8 *tree, h32 *size) {
     u8 *e = tree + *size, *all = node_end(tree, e, 0), *chosen, *node; h32 room = 0;
     if (!all || !(chosen = child(tree, e, "chosen")) || !(node = child(chosen, e, "bootloader")) || !prop(node, "room", &room, 0)) return -1;
     struct found f[6]; int n = fdt ? firmware_settings(fdt, fdt_room, f) : 0;
     u8 *end = node_end(node, e, 0), *p = node; h32 need = 8 + 36 + 12;
     for (int i = 0; n && i < 6; i++) if (f[i].at) need += 36 + ((f[i].size + 3) & ~3u);
     if (need > (h64)(end - node)) n = 0;
+    const int more = n && region && need + 36 + 16 <= (h64)(end - node);
     if (n) {
-        wle(p, 1 + n); wle(p + 4, 0); p = add(p + 8, "name", (const u8 *)"bootloader", 11);
+        wle(p, 1 + n + more); wle(p + 4, 0); p = add(p + 8, "name", (const u8 *)"bootloader", 11);
         for (int i = 0; i < 6; i++) if (f[i].at) p = add(p, wanted[i].name, f[i].at, f[i].size);
+        if (more) p = add(p, "config-region", region, 16);
     } else wle(chosen + 4, le(chosen + 4) - 1);
     *size -= end - p;
     while (end < e) *(volatile u8 *)p++ = *end++;       /* the rest of the tree moves up */
     while (p < e) *(volatile u8 *)p++ = 0;
-    return n;
+    return n + more;
 }

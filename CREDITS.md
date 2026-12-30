@@ -14,9 +14,17 @@ What planckBoot knows about the hardware and about macOS comes from the document
 | Raspberry Pi: *BCM2836 ARM-local peripherals* (QA7), *BCM2711 ARM Peripherals* | documents | `counter24.S`: how the prescaler counts; the 1 MHz timer |
 | Raspberry Pi's forum: posts of its engineers ([395357](https://forums.raspberrypi.com/viewtopic.php?t=395357)) | posts | Where the 1 MHz timer is on the BCM2712 |
 | Raspberry Pi: *RP1 Peripherals*, *RP2040 Datasheet* (4.10, the SPI controller) | documents | `nor.c`, by way of our own driver, [RP1SPI](https://github.com/pitayaOS/RP1); the serial port |
+| OpenBSD, `sys/dev/sdmmc`: `sdhcreg.h`, `sdhc.c`, `sdmmcreg.h`, `sdmmc_mem.c` | ISC, Copyright (c) 2006 Uwe Stuehler | `SDHost.hpp`: the SD host's registers, the card's commands and answers |
+| FreeBSD 14.2, `sys/dev/sdhci` and `sys/dev/mmc`: `sdhci.c`, `sdhci.h`, `mmc.c`, `mmcreg.h`, `mmc_subr.c`, `mmcsd.c` | BSD-2-Clause, Copyright (c) 2008 Alexander Motin; 2017 Marius Strobl; 2006 Bernd Walter; 2006 M. Warner Losh | `SDHost.hpp`: the same |
+| EDK2: `SdMmcPciHci.c`, `SdMmcPciHci.h`, `SdDevice.c`; `MmcIdentification.c`, `MmcBlockIo.c` | BSD-2-Clause-Patent, Copyright (c) 2015-2020, Intel Corporation; 2018-2019, NVIDIA Corporation; 2011-2020, ARM Limited | `SDHost.hpp`: the same, to compare |
+| EDK2's port to the Raspberry Pi 5: `BrcmStbSdhciDxe.h`, `BrcmStbSdhciDxe.c`, `Bcm2712.h`, `Bcm2712GpioLib.c`, `Peripherals.c` | BSD-2-Clause-Patent, Copyright (c) 2023, Mario Bălănică | `card.cpp`, `SDHost.hpp`: where the SD host and the slot's pins are, and what is Broadcom's own there |
+| [raspberrypi/utils](https://github.com/raspberrypi/utils): `pinctrl/gpiochip_bcm2712.c` | BSD-3-Clause, Copyright (c) 2023, Raspberry Pi Ltd. | `DataLine.hpp`: the pins of the monitors' data lines |
+| The I2C specification; VESA: E-DDC; HDMI 2.0 | documents | `DataLine.hpp`, `monitor.cpp`: how a monitor is asked, and what it is told |
 | Winbond: the W25Q128JV's data sheet | document | `nor.c`: the two commands that are sent |
 | The Raspberry Pi 5's device tree, as its firmware hands it to a kernel, and Raspberry Pi's [documentation of config.txt](https://www.raspberrypi.com/documentation/computers/config_txt.html) | read as a description of the board | `board.c`, `handoff.c`: memory, screen, serial number, count of starts |
 | Arm: *Architecture Reference Manual*, DDI 0487; *PSCI*, DEN 0022 | documents | `launch.c`, `secondary.S`, `counter24.S` |
+
+`SDHost.hpp`, `SDTypes.hpp` and `test/SDModel.hpp` are from the SD card's driver for macOS, and `DataLine.hpp` and `test/WireModel.hpp` from the display's, both of the same project ([BroadcomBCM2712](https://github.com/pitayaOS/BroadcomBCM2712)) and under this licence. The driver may have a newer state of them. Where the HDMI ports are, and which of their bits `monitor.cpp` reads, is from recordings on a Raspberry Pi 5.
 
 ## Formats
 
@@ -24,7 +32,7 @@ What planckBoot knows about the hardware and about macOS comes from the document
 |---|---|---|
 | APFS | Apple: *Apple File System Reference* | `apfs.c` |
 | NVMe | NVM Express: *Base Specification* | `nvme.c` |
-| The partition table (GPT) | UEFI Forum: *UEFI Specification* | `nvme.c` |
+| The partition table (GPT) | UEFI Forum: *UEFI Specification* | `nvme.c`, `partition.c` |
 | FAT | Microsoft: *FAT32 File System Specification* | `fat.c` |
 | The board's own tree | *Devicetree Specification* | `settings.c`, `handoff.c` |
 | SHA-256, SHA-384 | NIST: FIPS 180-4 | `machine.c`, `settings.c` |

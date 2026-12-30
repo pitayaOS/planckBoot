@@ -65,6 +65,7 @@ int main(int argc, char **argv)
     const char *const h = getenv("HARM"), *const r = getenv("ROT"); harm = h != 0; rot = r != 0; srand(h ? atoi(h) : r ? atoi(r) : 1);
     const u64 size = (sizeof *a + 0xffff) & ~0xffffull; u8 *const m = mmap(0, size + 0x20000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); if (m == MAP_FAILED || mprotect(m + size, 0x20000, PROT_NONE)) return 2;
     a = (struct apfs *)(m + size - sizeof *a); if ((u64)a % 4096) return 2;     /* its last block ends where nothing may be read */
+    if (!strcmp(argv[1], "kind")) { static const char *const says[] = { "none", "whole", "damaged", "large", "unread" }; puts(says[gpt_look((struct disk){ pull, 0 }, block)]); return 0; }
     if (!strcmp(argv[1], "parts")) {
         static const struct { const char *name; const u8 *type; } kinds[] = { { "efi", gpt_efi }, { "isc", gpt_isc }, { "image", gpt_recovery }, { "apfs", gpt_apfs } };
         for (int i = 0; i < 4; i++) { printf("%s", kinds[i].name); u64 at; for (u32 k = 0; (at = part(kinds[i].type, k)); k++) { printf(" %lu", at); if (!k) printf("+%lu", gpt_bytes); } puts(""); }

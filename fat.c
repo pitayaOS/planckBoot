@@ -38,7 +38,8 @@ static int piece(const u8 *p, const char *name, u32 length, int *left, u8 *sum)
 }
 static u8 short_sum(const u8 *p) { u8 s = 0; for (int i = 0; i < 11; i++) s = (u8)((s & 1) << 7 | s >> 1) + p[i]; return s; }
 
-int fat_file(struct disk disk, u64 start, u64 most, const char *name, u8 *to, u32 room, u8 *block)
+/* The file: its length, 0 or more, and its first cluster */
+static int look(struct fat *g, struct disk disk, u64 start, u64 most, const char *name, u32 room, u8 *block, u32 *begin)
 {
     u32 letters = 0; while (letters < 65 && name[letters]) letters++; if (!letters || letters > 64) return FAT_NO_FILE;
     int left = -1; u8 sum = 0;                                                  /* of a long name, over the bounds of clusters too */
@@ -68,7 +69,13 @@ int fat_file(struct disk disk, u64 start, u64 most, const char *name, u8 *to, u3
         if (!found && !end) { if ((e = following(&f, &c))) return e == -2 ? FAT_READ : FAT_DAMAGED; if (!c) break; }
     }
     if (!found) return FAT_NO_FILE;
-    if (length > room) return FAT_TOO_LONG;
+    if (length > room || length > 0x7fffffff) return FAT_TOO_LONG;
+    *g = f; *begin = first; return length;
+}
+int fat_file(struct disk disk, u64 start, u64 most, const char *name, u8 *to, u32 room, u8 *block)
+{
+    struct fat f; u32 first; int e; const int all = look(&f, disk, start, most, name, room, block, &first); if (all < 0) return all;
+    const u32 length = all;
     for (u32 done = 0; done < length;) {
         if (first < 2 || first >= f.clusters + 2) return FAT_DAMAGED;           /* also when the chain ends before the file does */
         const u64 at = f.data + (u64)(first - 2) * f.cluster;
@@ -79,6 +86,31 @@ int fat_file(struct disk disk, u64 start, u64 most, const char *name, u8 *to, u3
             for (i += n; n; n--) to[done++] = *p++;
         }
         if (done < length && (e = following(&f, &first))) return e == -2 ? FAT_READ : FAT_DAMAGED;
+    }
+    return length;
+}
+/* Clusters that lie one behind the other in one go, and whole blocks straight to their place: the file begins there as far behind a boundary of 4096 as its clusters do on the drive */
+int fat_large(struct disk disk, u64 start, u64 most, const char *name, u8 *to, u32 room, u8 *block, u32 *shift)
+{
+    struct fat f; u32 first; int e; const int all = look(&f, disk, start, most, name, room, block, &first); if (all < 0) return all;
+    const u32 length = all; *shift = 0; if (f.cluster % BLOCK) return fat_file(disk, start, most, name, to, room, block);
+    *shift = f.data % BLOCK; to += *shift;
+    for (u32 done = 0; done < length;) {
+        const u32 from = first; u64 run = 0;
+        do {
+            if (first < 2 || first >= f.clusters + 2) return FAT_DAMAGED;
+            run += f.cluster; if (done + run < length && (e = following(&f, &first))) return e == -2 ? FAT_READ : FAT_DAMAGED;
+        } while (done + run < length && first == from + run / f.cluster);
+        if (run > length - done) run = length - done;
+        const u64 at = f.data + (u64)(from - 2) * f.cluster;
+        for (u32 i = 0; i < run;) {
+            u32 n = (run - i) & ~(BLOCK - 1);
+            if ((at + i) % BLOCK == 0 && n) { if (disk.read(disk.context, start + at + i, to + done + i, n)) return FAT_READ; i += n; continue; }
+            const u8 *p = bytes(&f, at + i); n = BLOCK - (at + i) % BLOCK; if (!p) return FAT_READ;
+            if (n > run - i) n = run - i;
+            for (; n; n--) to[done + i++] = *p++;
+        }
+        done += run;
     }
     return length;
 }

@@ -6,7 +6,7 @@
 # They run the parts of planckBoot that take bytes and give an answer, on the Mac's own processor and with the compiler's checks for bad accesses. NOT tested here is what talks to the board itself: head.S, counter24.S, launch.c, secondary.S, pcie.c, nor.c, the drive's commands in nvme.c, and all of one.c and fetch.c, which put the parts together.
 command -v xcode-select > /dev/null && xcode-select -p > /dev/null 2>&1 || { echo "run.sh needs a Mac with Apple's Command Line Tools: xcode-select --install"; exit 2; }
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || { echo "run.sh needs Python 3.9 or newer"; exit 2; }
-. "$(dirname "$0")/common.sh"; set -m; export TMPDIR="$T" PYTHONDONTWRITEBYTECODE=1; parts=("$@"); [ $# -gt 0 ] || parts=(stage.py settings.py boot.py pack-test.py machine.sh native.sh apfs.sh)
+. "$(dirname "$0")/common.sh"; set -m; export TMPDIR="$T" PYTHONDONTWRITEBYTECODE=1; parts=("$@"); [ $# -gt 0 ] || parts=(stage.py settings.py partition.py boot.py pack-test.py card.sh monitor.sh machine.sh native.sh apfs.sh)
 for p in "${parts[@]}"; do [ -x "$H/$p" ] || { echo "there is no part $p"; exit 2; }; done
 for p in "${parts[@]}"; do (SECONDS=0; r=0; "$H/$p" > "$T/$p.log" 2>&1 < /dev/null || r=$?; echo "$r $SECONDS" > "$T/$p.end") & done
 for p in "${parts[@]}"; do

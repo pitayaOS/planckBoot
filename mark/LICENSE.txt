@@ -1,0 +1,9 @@
+The Pitaya name and logo are not covered by this project's licence.
+Copyright 2026 Alex Garcia. All rights reserved.
+
+This file is left out of the Apache License 2.0:
+
+  mark/mark.h, the logo as a table
+
+A version of your own cannot use the Pitaya name or logo. Make mark.h from a drawing
+of your own with make.py, or delete it: then the screen stays black at a start.
