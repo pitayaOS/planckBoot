@@ -43,6 +43,15 @@ no_machine = img4.img4(img4.PAYLOAD, img4.manifest(img4.entry("lpol", img4.prop(
 
 inside = img4.prop("ECID", number(img4.ID)) + img4.prop("spih", V["spih"]); cut = img4.der(0xE1, img4.der(0x30, img4.ia5("MANP"), img4.der(0x31, inside[:-5]))); have = policy(img4.img4(img4.PAYLOAD, img4.manifest(cut, img4.entry("lpol")))); check("a value that is longer than the set around it", (have["ECID"], have["spih"]), (plain["ECID"], "refused"))
 
+# ---- the approval that hangs on the installer's RAM disk: update() in fetch.c takes that one, and a file beside it only if there is none ----
+disk = img4.im4p("rdsk", b"a RAM disk" * 999); hangs = f"hangs {h384(ticket).hex()}"; more = img4.der(0xA1, img4.der(0x30, img4.ia5("IM4R")))
+rows = [("there is one", img4.img4(disk, ticket), hangs), ("and something behind it", img4.der(0x30, img4.ia5("IMG4"), disk, img4.der(0xA0, ticket), more), hangs), ("a bare file has none", disk, "none"),
+    ("an IMG4 without one", img4.der(0x30, img4.ia5("IMG4"), disk), "refused"), ("something else in its place", img4.der(0x30, img4.ia5("IMG4"), disk, more), "refused"), ("cut off by a byte", img4.img4(disk, ticket)[:-1], "refused"), ("cut off in the RAM disk", img4.img4(disk, ticket)[:5000], "refused"),
+    ("a bare file, cut off", disk[:-1], "refused"), ("the approval alone", ticket, "refused"), ("nothing of that kind", b"0" * 64, "refused"), ("nothing", b"", "refused"), ("a byte", b"0", "refused")]
+check_all("the approval that hangs on a file", [(what, test("approval", write("stitched", b)), want) for what, b, want in rows]); write("stitched", img4.img4(disk, ticket)); bare = write("bare", disk)
+def harm(seed): return seed, [x for x in (test("approval", T + "/stitched", HARM=seed), test("approval", bare, HARM=seed)) if "CRASH" in x], []
+check_all("the same, damaged: no bad access", all_of(harm, range(1, 301)))
+
 # ---- which macOS, and which policy, by the settings ----
 G = "ABCDEF01-2345-6789-ABCD-EF0123456789"; good = f"{G} bytes {G.replace('-', '').lower()}"
 rows = [(f"a:b:{G}", good), (f"a:b:{G.lower()}", good), (f"::{G}", good), (f"a:{G}", "refused"), (f"a:b:c:{G}", "refused"), (G, "refused"), (f"a:b:{G}0", "refused"), (f"a:b:{G[:-1]}", "refused"), (f"a:b:{G[:-1]}G", "refused"), (f"a:b:{G.replace('-', '0')}", "refused"), (f"a:b:-{G[1:]}", "refused"), ("a:b:", "refused"), ("", "refused")]

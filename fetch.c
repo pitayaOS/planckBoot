@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * fetch.c: what the kernel has to be told that Apple's own loader tells it, from the drive, the flash chip and the board. A part of one.c, which has chosen the settings and the stage before.
  * settings(): the settings in force, the number of their bank, and boot-args behind ours; the approval of the iBoot on the chip (sfr-manifest-hash), and the one-time number for which macOS's approval was given (com.apple.System.boot-nonce).
- * update(): the installer's second stage. Its RAM disk, which Apple's installer has left as the file "ramdisk" on the volume "Update", goes to where the tree says RAMDisk, and the fingerprint of the approval beside it into the tree (boot-manifest-hash).
+ * update(): the installer's second stage. Its RAM disk, which Apple's installer has left as the file "ramdisk" on the volume "Update", goes to where the tree says RAMDisk, and the fingerprint of the approval that hangs on it into the tree (boot-manifest-hash).
  * macos(): an installed macOS: its local policy, its approval, the fingerprints of the sealed system volumes and Apple's lists of trusted programs.
  * The board's own serial number and network address come from the firmware's tree. unique-chip-id, the machine's number for Apple, is made of the serial number (machine.h); an approval for another one is refused.
  * If anything fails, nothing is started, and one.c says why. Where the facts about macOS come from: CREDITS.md */
@@ -311,25 +311,33 @@ static int macos(struct disk d, struct scratch *s, u64 file, u8 *line, u8 *chose
     *end = e; return 1;
 }
 
-/* The installer's second stage: its RAM disk from the volume Update, with the approval that it was given */
+/* The installer's second stage: its RAM disk from the volume Update, with the approval that it was given. That hangs on the RAM disk itself, and only that one counts: an installation from Recovery leaves the same beside it, as apticket.der,
+ * but one that began in the running macOS does not, and an older apticket.der may still lie there. That file counts only for a RAM disk on which nothing hangs. The one-time number has to fit in either case */
 static int update(struct disk d, struct scratch *s, u64 file, u64 end, u8 *chosen, u8 *disk, u64 id)
 {
-    const u64 to = le64(disk), room = le64(disk + 8); struct apfs_file f; u64 start = 0, theirs, at, size, t = clock_us(); int r = APFS_NO_VOLUME;
+    const u64 to = le64(disk), room = le64(disk + 8); struct apfs_file f; u64 start = 0, theirs, at, size, ticket, t = clock_us(); u32 from = 0, bytes = 0; int r = APFS_NO_VOLUME;
     u8 *const named = value(chosen, "boot-manifest-hash", 48); if (!named) return failed("tree", "no room for the approval's fingerprint");
     for (u32 i = 0; r && (start = gpt_find(d, gpt_apfs, i, s->queues + 5 * BLOCK)); i++) if (!(r = apfs_open(&s->apfs, d, start))) r = apfs_mount(&s->apfs, VOLUME, 0);
     if (!start) return failed("volume " VOLUME, apfs_error(APFS_NO_VOLUME));
-    if ((r = apfs_find(&s->apfs, TICKET, &f)) || (r = f.size && f.size <= 0x100000 ? APFS_OK : APFS_UNKNOWN) || (r = apfs_read(&s->apfs, &f, 0, (void *)file, f.size))) return failed(TICKET, apfs_error(r));
-    if (*(volatile u8 *)file != 0x30) return failed(TICKET, "not DER");
-    if (ticket_id((const u8 *)file, f.size, &theirs)) return failed(TICKET, "names no machine");
-    if (theirs != id) return failed(TICKET, "was given for another unique-chip-id");
-    u8 hash[48]; sha384(value(chosen, "boot-nonce", 8), 8, hash);
-    if (ticket_nonce((const u8 *)file, f.size, hash)) return failed(TICKET, "was given for another one-time number than the one in the settings");
-    sha384((const u8 *)file, f.size, hash); write(named, hash, 48);
-    short_hash("[drive] " VOLUME TICKET ": ", hash); puts_("\n");
     if ((r = apfs_find(&s->apfs, PATH, &f))) return failed(PATH, apfs_error(r));
     if (f.size < BLOCK || f.size > room + 2 * BLOCK || file + f.size + BLOCK > end) return failed(PATH, "of another size than there is room for");
     if ((r = apfs_read(&s->apfs, &f, 0, (void *)file, f.size))) { hex("[drive] status ", s->nvme.status); puts_("\n"); return failed(PATH, apfs_error(r)); }
-    hex("[drive] " VOLUME PATH ": ", f.size); hex(" bytes, ms ", (clock_us() - t) / 1000); puts_("\n"); t = clock_us();
+    hex("[drive] " VOLUME PATH ": ", f.size); hex(" bytes, ms ", (clock_us() - t) / 1000); puts_("\n");
+    const int own = img4_approval((const u8 *)file, f.size, &from, &bytes); const char *const what = own ? PATH : TICKET; if (own < 0) return failed(PATH, "no whole approval hangs on it");
+    if (own) ticket = file + from;
+    else {
+        struct apfs_file g; ticket = (file + f.size + BLOCK - 1) & ~(u64)(BLOCK - 1);
+        if ((r = apfs_find(&s->apfs, TICKET, &g)) || (r = g.size && g.size <= 0x100000 && ticket + g.size + BLOCK <= end ? APFS_OK : APFS_UNKNOWN) || (r = apfs_read(&s->apfs, &g, 0, (void *)ticket, g.size))) return failed(TICKET, apfs_error(r));
+        if (*(volatile u8 *)ticket != 0x30) return failed(TICKET, "not DER");
+        bytes = g.size;
+    }
+    if (bytes > 0x100000) return failed(what, "its approval is too long");
+    if (ticket_id((const u8 *)ticket, bytes, &theirs)) return failed(what, "its approval names no machine");
+    if (theirs != id) return failed(what, "its approval was given for another unique-chip-id");
+    u8 hash[48]; sha384(value(chosen, "boot-nonce", 8), 8, hash);
+    if (ticket_nonce((const u8 *)ticket, bytes, hash)) return failed(what, "its approval was given for another one-time number than the one in the settings");
+    sha384((const u8 *)ticket, bytes, hash); write(named, hash, 48);
+    short_hash(own ? "[drive] " VOLUME PATH ": the approval that hangs on it: " : "[drive] " VOLUME TICKET ": ", hash); puts_("\n"); t = clock_us();
     if (!im4p((const u8 *)file, BLOCK, f.size, "rdsk", &at, &size)) return failed(PATH, "not an IM4P with a RAM disk");
     if (!size || size > room || size % BLOCK || le32((const u8 *)file + at) == 0x32787662) return failed(PATH, "its contents do not fit, or are compressed");
     move(to, file + at, size);

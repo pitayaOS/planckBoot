@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * boot-test, for boot.py; what boot.c makes of
  *   files <folder of a macOS's boot files>     policy <IMG4 file>     module <list of programs>     group <text of boot-volume>
+ *   approval <file that is to be started>      what hangs on it
  *   settings <image of a chip> <file for the settings without one-time-boot-command>
  * HARM=<seed>: every file comes with a few wrong bytes; nothing may then be read or written where it does not belong */
 #include <fcntl.h>
@@ -78,6 +79,7 @@ int main(int argc, char **argv)
     if (getenv("HARM")) srand(atoi(getenv("HARM")));
     if (!strcmp(argv[1], "files")) { files(argv[2]); return 0; }
     if (!strcmp(argv[1], "policy")) { policy(argv[2]); return 0; }
+    if (!strcmp(argv[1], "approval")) { u32 n, at = 0, l = 0; u8 h[48], *b = load("", argv[2], &n); const int r = img4_approval(b, n, &at, &l); if (r == 1) { sha384(b + at, l, h); show("hangs", h, 48); } else puts(r ? "refused" : "none"); free(b); return 0; }
     if (!strcmp(argv[1], "module")) { u32 n; u8 *m = load("", argv[2], &n); printf("%u\n", trust_module(m, n)); free(m); return 0; }
     if (!strcmp(argv[1], "other") && argc == 4) { u8 o[16] = { 0 }; const int r = boot_other(argv[2], argv[3], o); printf("%d", r); if (r) for (int i = 0; i < 16; i++) printf("%s%02x", i ? "" : " ", o[i]); puts(""); return 0; }
     if (!strcmp(argv[1], "setup") && argc == 3) { char to[24]; memset(to, '#', sizeof to); boot_setup(argv[2], to); printf("%s %c%c\n", to, to[22], to[23]); return 0; }

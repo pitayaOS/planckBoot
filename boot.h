@@ -15,6 +15,8 @@ int boot_other(const char *usual, const char *once, u8 group[16]);
 int boot_policy_slot(const u8 *misc, int size);
 /* The manifest (IM4M) in an IMG4 file, with its own head: where it begins, and its size. 0: right */
 int img4_manifest(const u8 *b, u32 size, u32 *at, u32 *length);
+/* The approval that hangs on a file which is to be started. 1: there is one, as img4_manifest() says; 0: the file is a bare IM4P and has none; -1: it is an IMG4 file without a whole approval, or neither of the two */
+int img4_approval(const u8 *b, u32 size, u32 *at, u32 *length);
 /* A property of a manifest. OCTET STRING: exactly `width` bytes; INTEGER and BOOLEAN: a number of `width` bytes, as the kernel's extensions read it. 1: found; 0: not there; -1: of another form, or two that differ */
 int manifest_value(const u8 *m, u32 size, const char *tag, u8 *to, u32 width);
 const u8 *manifest_object(const u8 *m, u32 size, const char *type, u32 *length);      /* the properties of the first object of that name, for manifest_value(); 0: none */

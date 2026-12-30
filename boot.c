@@ -43,6 +43,13 @@ int img4_manifest(const u8 *b, u32 size, u32 *at, u32 *length)
     *at = begin; *length = p - begin + n; return 0;
 }
 
+int img4_approval(const u8 *b, u32 size, u32 *at, u32 *length)
+{
+    u64 p = 0, n; if (!img4_manifest(b, size, at, length)) return 1;
+    if (!im4p_item(b, size, &p, 0x30, &n) || n > size - p || !im4p_item(b, size, &p, 0x16, &n) || n != 4 || size - p < 4) return -1;
+    return b[p] == 'I' && b[p + 1] == 'M' && b[p + 2] == '4' && b[p + 3] == 'P' ? 0 : -1;
+}
+
 int manifest_value(const u8 *m, u32 size, const char *tag, u8 *to, u32 width)
 {
     int found = 0; u8 v[48]; if (width > sizeof v) return -1;
