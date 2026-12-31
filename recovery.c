@@ -44,22 +44,21 @@ int recovery_load(struct disk d, u64 start, const u8 *t, struct recovery *r, u64
     return 0;
 }
 
-struct memory { u64 at, bytes; };
-static int copy(void *c, u64 byte, void *to, u64 n)
+int recovery_from_memory(void *c, u64 byte, void *to, u64 n)
 {
-    const struct memory *m = c; if (byte % 8 || n % 8 || byte > m->bytes || n > m->bytes - byte) return -1;
+    const struct recovery_memory *m = c; if (byte % 8 || n % 8 || byte > m->bytes || n > m->bytes - byte) return -1;
     for (u64 i = 0; i < n; i += 8) *(volatile u64 *)((u64)to + i) = *(volatile u64 *)(m->at + byte + i);
     return 0;
 }
 
 int recovery_volume(struct apfs *a, u64 at, u64 bytes, char uuid[37])
 {
-    extern const u8 gpt_apfs[16]; struct memory m = { at, bytes }; const u8 *const h = (const u8 *)at + 512; u64 start = 0;
+    extern const u8 gpt_apfs[16]; struct recovery_memory m = { at, bytes }; const u8 *const h = (const u8 *)at + 512; u64 start = 0;
     if (bytes < 1 << 20 || le64(h) != 0x5452415020494645ull) return RECOVERY_VOLUME;
     const u64 rows = le64(h + 72) * 512; const u32 count = le32(h + 80);        /* its own partition table; its container may begin at any 512 bytes, so not gpt_find() */
     if (le32(h + 84) != 128 || !count || count > 1024 || rows > bytes - 1024 * 128) return RECOVERY_VOLUME;
     for (u32 i = 0; i < count && !start; i++) { const u8 *const p = (const u8 *)at + rows + 128 * i; int same = 1; for (int k = 0; k < 16; k++) same &= p[k] == gpt_apfs[k]; if (same) start = le64(p + 32) * 512; }
-    if (!start || start >= bytes || apfs_open(a, (struct disk){ copy, &m }, start) || apfs_look(a, 0, 0, 0)) return RECOVERY_VOLUME;
+    if (!start || start >= bytes || apfs_open(a, (struct disk){ recovery_from_memory, &m }, start) || apfs_look(a, 0, 0, 0)) return RECOVERY_VOLUME;
     const u8 *const v = a->path[1] + 240; u32 n = 0, any = 0;
     for (int i = 0; i < 16; i++) { any |= v[i]; if (i == 4 || i == 6 || i == 8 || i == 10) uuid[n++] = '-'; uuid[n++] = "0123456789ABCDEF"[v[i] >> 4]; uuid[n++] = "0123456789ABCDEF"[v[i] & 15]; }
     uuid[n] = 0; return any ? 0 : RECOVERY_VOLUME;

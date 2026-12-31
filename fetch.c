@@ -311,14 +311,19 @@ static int macos(struct disk d, struct scratch *s, u64 file, u8 *line, u8 *chose
     *end = e; return 1;
 }
 
+/* The volume on which Apple's installer leaves what its second stage takes. It stays open for update() */
+static int update_volume(struct disk d, struct scratch *s)
+{
+    u64 start; for (u32 i = 0; (start = gpt_find(d, gpt_apfs, i, s->queues + 5 * BLOCK)); i++) if (!apfs_open(&s->apfs, d, start) && !apfs_mount(&s->apfs, VOLUME, 0)) return 1;
+    return failed("volume " VOLUME, apfs_error(APFS_NO_VOLUME));
+}
+
 /* The installer's second stage: its RAM disk from the volume Update, with the approval that it was given. That hangs on the RAM disk itself, and only that one counts: an installation from Recovery leaves the same beside it, as apticket.der,
  * but one that began in the running macOS does not, and an older apticket.der may still lie there. That file counts only for a RAM disk on which nothing hangs. The one-time number has to fit in either case */
-static int update(struct disk d, struct scratch *s, u64 file, u64 end, u8 *chosen, u8 *disk, u64 id)
+static int update(struct scratch *s, u64 file, u64 end, u8 *chosen, u8 *disk, u64 id)
 {
-    const u64 to = le64(disk), room = le64(disk + 8); struct apfs_file f; u64 start = 0, theirs, at, size, ticket, t = clock_us(); u32 from = 0, bytes = 0; int r = APFS_NO_VOLUME;
+    const u64 to = le64(disk), room = le64(disk + 8); struct apfs_file f; u64 theirs, at, size, ticket, t = clock_us(); u32 from = 0, bytes = 0; int r;
     u8 *const named = value(chosen, "boot-manifest-hash", 48); if (!named) return failed("tree", "no room for the approval's fingerprint");
-    for (u32 i = 0; r && (start = gpt_find(d, gpt_apfs, i, s->queues + 5 * BLOCK)); i++) if (!(r = apfs_open(&s->apfs, d, start))) r = apfs_mount(&s->apfs, VOLUME, 0);
-    if (!start) return failed("volume " VOLUME, apfs_error(APFS_NO_VOLUME));
     if ((r = apfs_find(&s->apfs, PATH, &f))) return failed(PATH, apfs_error(r));
     if (f.size < BLOCK || f.size > room + 2 * BLOCK || file + f.size + BLOCK > end) return failed(PATH, "of another size than there is room for");
     if ((r = apfs_read(&s->apfs, &f, 0, (void *)file, f.size))) { hex("[drive] status ", s->nvme.status); puts_("\n"); return failed(PATH, apfs_error(r)); }

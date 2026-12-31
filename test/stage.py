@@ -4,7 +4,7 @@
 """stage.py: the choice of the stage (stage.c) and the settings (settings.c), on chips that chip.py makes up: every kind of state that an installation goes through; each of its banks as if it had been the last one written; damaged states, and a chip that stops reading; the end of repeated failure, over made-up series of starts; planck.txt; a property list."""
 import collections, os, re, struct, sys, zlib
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import chip, nvram
-from common import T, all_of, build, check, check_all, end, run
+from common import HERE, T, all_of, build, check, check_all, end, run
 program = build("stage-test", "stage-test.c", "../stage.c", "../settings.c")
 def test(*words, **env): return run(program, *words, **env)
 FORM = re.compile(r'(?P<kind>[A-Z]+) newest (?P<newest>\d+) generation (?P<generation>\d+) from (?P<source>\d+) (?P<whose>fresh|kept) failed (?P<failed>\d+) whole (?P<whole>\d) boot "(?P<boot>.*)" alt "(?P<alt>.*)" note "(?P<note>.*)": (?P<why>.*)')
@@ -22,6 +22,7 @@ def expect(v, older):
             if text(d, "boot-command") == "upgrade": return "UPDATE", max(1, sum(text(x, "ota-outcome") == "initial_monitor" for x in mine)), k + 1
             mine.append(d)
         return "RECOVERY", None, 0
+    if v.get("recovery-boot-mode", b"").split(b"\0")[0]: return "RECOVERY", None, 0
     if text(v, "one-time-boot-command") == "post-upgrade": return "FIRST", 0, 0
     if misc == 2 and out in ("initial_engine_fail_forward", "initial_engine_success", "success"):
         n = 0
@@ -54,6 +55,17 @@ for n, (rows, _, reason) in zip(names, looked): check(n.replace("-", " "), [r[0]
 check(f"{len(why)} kinds of reasons, each with words of its own", [len(w) for w in why.values()] + [len(set().union(*why.values()))], [1] * len(why) + [len(why)]); check("a reason is always given", "" not in set().union(*why.values()))
 together = lambda k: [r for _, rest, _ in looked for r in rest[k]]
 check_all("each bank as the last one that was written", together("cuts")); check_all("each read that fails is noticed", together("reads")); check_all("a wrong byte on the way, once, at each read, changes nothing", together("wire"))
+
+# ---- what the kernel of each stage is given: a word that asks for one start is gone, all else is there ----
+if os.environ.get("STORE") != "partition":
+    source = lambda n: open(f"{HERE}/../{n}").read(); one = source("one.c"); i = one.index("static void contents("); open(T + "/contents.h", "w").write(re.search(r"static int same_text.*\n", source("fetch.c"))[0] + one[i:one.index("\n}\n", i) + 3])
+    program_ = build("contents-test", "contents-test.c", "../stage.c", "../settings.c", f'-DCONTENTS_PARTS="{T}/contents.h"'); flat = lambda b: {k: v for p in nvram.variables(b).values() for k, v in p.items()}
+    def handed(n, stage):
+        image = f"{T}/handed-{n}"; open(image, "wb").write(chip.make(n).data); s = state(image); out = f"{image}.bank"; said = run(program_, image, stage, out); b = open(out, "rb").read() if os.path.exists(out) else b""
+        was = flat(bytes(chip.make(n).data[chip.FIRST + int(s["source"]) * chip.BANK:][:chip.BANK])); now = flat(b) if b and nvram.intact(b) is not None else None
+        return said or (now is not None and sorted(set(was) - set(now)), now is not None and all(was.get(k) == v for k, v in now.items()))
+    check("Recovery, once: neither word comes back", [handed(n, 0) for n in ("macos-asks-for-recovery", "recover", "macos")], [(["recovery-boot-mode"], True), (["boot-command"], True), ([], True)])
+    check("a second stage that goes first hands on no word that asks for Recovery, and its own", [handed(n, 1) for n in ("a-waiting-second-stage-goes-first", "a-second-stage-that-did-not-end-goes-first", "ready-for-the-second-stage")], [(["recovery-boot-mode"], True), ([], True), ([], True)])
 
 # ---- damaged chips: any answer but a bad access, or settings that are not whole ----
 some = ("ready-for-the-second-stage", "attempts-with-more-saves-between", "first-start-cut-off-twice", "macos-for-a-long-time")

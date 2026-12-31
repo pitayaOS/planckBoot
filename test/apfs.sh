@@ -108,7 +108,7 @@ a link|link|NO_FILE
 a compressed file|packed|COMPRESSED
 E
 e() { t files "$T/drive" Exact "$1" "$2"; }; is "small letters, where they are not the same" "$(e "$T/exact/1" name)" "name: right, 6 bytes, 1 pieces"; is "large ones" "$(e "$T/exact/2" NAME)" "NAME: right, 6 bytes, 1 pieces"; is "neither" "$(e "$T/exact/1" Name)" "Name: NOT_FOUND"
-is "an encrypted volume" "$(t files "$T/drive" Locked "$T/want" plain)" ENCRYPTED; is "a volume that is not there" "$(t files "$T/drive" Nowhere "$T/want" plain)" NO_VOLUME
+is "an encrypted volume" "$(t files "$T/drive" Locked "$T/want" plain)" ENCRYPTED; is "its mark is read without a password" "$(t look "$T/drive" Locked 0 - | sed 's/partition [0-9]*, //')" "not sealed, locked"; is "and one that is not has none" "$(t look "$T/drive" Exact 0 - | sed 's/partition [0-9]*, //')" "not sealed"; is "a volume that is not there" "$(t files "$T/drive" Nowhere "$T/want" plain)" NO_VOLUME
 
 # ---- damaged ----
 some=(sizes/100000 "many/file number 1234" a/b/c/d/e/f/g/h/i/deep clone holes "will go" packed link)

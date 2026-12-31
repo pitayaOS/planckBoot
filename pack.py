@@ -10,11 +10,12 @@ Without --recovery and --update macos.img alone is made, for a recovery.img that
 --build is the build that the collection's drivers are for: planckBoot does not start the installer's second stage if Apple has sent another one; an installed macOS is not compared. --add-recovery, --add-update, --add-first, --add-macos: more boot arguments for that stage, with an equals sign, as they begin with a dash: --add-macos="-v".
 --trust-cache: a list of the programs that macOS shall trust although they are not Apple's; with it the installed macOS checks programs' signatures.
 --restore-version: RestoreLongVersion in RestoreVersion.plist of the macOS that is installed. Apple's start page needs it to start another system than Recovery (Using.md).
+--password-page: the folder of the graphics bundle, for the page where FileVault asks for the password. It goes into password.img, beside macos.img, and its sum into macOS's tree: the kernel takes no other one, so the two files always change together.
 --setup: the number of PitayaSetup's job. With --trust-cache, macOS's protected folders are closed as soon as the settings say pitaya-setup-<the first 8 letters of its volume group>=<this number>.
 --text: a start shows its text on the screen and on the serial line, for developers; without it the screen shows planckBoot's mark.
 --adtc: where adtc is, which turns a .dts into Apple's form of a device tree (github.com/pitayaOS/adtc); --cc: a compiler for bare AArch64; --time: seconds since 1970, for the same image twice.
 Nothing of a board goes in: its numbers, its memory and its screen are left empty, and planckBoot fills them in at each start."""
-import argparse, os, re, struct, subprocess, sys, tempfile, time, zlib
+import argparse, hashlib, os, re, stat, struct, subprocess, sys, tempfile, time, zlib
 
 FORM = 2                                         # of recovery.img. Goes up when a planckBoot that knows only the older one would misread it (image.h)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -50,6 +51,7 @@ STAGES = {"recovery": f"{WAITING} bcm2712-display-dark=0", "update": f"{WAITING}
 
 TEXT = "serial=3 -noprogress -v"                 # with --text: planckBoot and the kernel write on the screen, the kernel also on the serial line
 UNCHECKED = "amfi_get_out_of_my_way=1 amfi_allow_any_signature=1"
+MIB, PAGE_MOST, PAGE_SUM = 1 << 20, 0x8000000, "pitaya-page-sha256"     # password.img: the largest that planckBoot reads (one.c, password_page()), and the property with its sum
 OWN_ROOM = 0x1000                                # at the end of TRUST_ROOM, for a list of programs that are not Apple's (fetch.c)
 
 def own_list(path):
@@ -111,7 +113,9 @@ def tree(o, stage, folder, *places):
     if subprocess.run([o.adtc, "-q", "-I", "dts", "-O", "adt", "-i", os.path.dirname(source), "-o", encoded, source]).returncode: sys.exit(f"{source}: adtc does not encode it")
     root, _ = read_node(open(encoded, "rb").read())
     try:
-        fill(root, stage, o.time, *places)
+        fill(root, stage, o.time, o.page, *places)
+        if stage == "macos":                                                        # the kernel takes the graphics files only with this sum
+            chosen = child(root, "chosen"); chosen[0][:] = [p for p in chosen[0] if p[0] != PAGE_SUM] + ([[PAGE_SUM, o.page_sum, 0]] if o.page_sum else [])
         if o.restore_version:
             chosen = child(root, "chosen"); m = next((c for c in chosen[1] if title(c) == "manifest-properties"), None)
             if not m: m = ([["name", b"manifest-properties\0", 0]], []); chosen[1].append(m)
@@ -124,7 +128,7 @@ def tree(o, stage, folder, *places):
             chosen = child(root, "chosen"); chosen[0][:] = [p for p in chosen[0] if p[0] != "pitaya-setup"] + [["pitaya-setup", u32(o.setup), 0]]
     except Wrong as e: sys.exit(f"{source}: {e}")
     return write_node(root)
-def fill(root, stage, now, lists, none, policy):
+def fill(root, stage, now, page, lists, none, policy):
     """The values that are the same for every board, and room where planckBoot fills in what is the board's or the drive's"""
     chosen = child(root, "chosen")
     for path, names in ((p, n) for part in NEEDED[stage] for p, n in part.items()):
@@ -135,6 +139,7 @@ def fill(root, stage, now, lists, none, policy):
     empty(root, "arm-io/rp1/ethernet", "local-mac-address"); put(root, "chosen", "utc-time", u64(now)); put(root, "pram", "reg", u64(PRAM, BASE - PRAM))
     # Each only where that stage has it: Recovery's disk, the second stage's RAM disk, macOS's lists and policy
     put(root, "chosen/memory-map", "PiDisk", bytes(16) if stage == "recovery" else None); put(root, "chosen/memory-map", "RAMDisk", bytes(16) if stage == "update" else None)
+    places = child(root, "chosen/memory-map")[0]; places[:] = [p for p in places if p[0] != "PitayaPage"] + ([["PitayaPage", bytes(16), 0]] if stage == "macos" and page else [])
     put(root, "chosen/memory-map", "TrustCache", u64(*lists) if stage == "macos" else None); put(root, "chosen", "boot-uuid", None if stage == "update" else bytes(37))
     # Recovery: no list yet, but the kernel takes later ones that Apple has signed only if the entry is there. It reads the address also with length 0: zeros have to lie there
     if stage == "recovery": child(root, "chosen/memory-map")[0].append(["TrustCache", u64(none, 0), 0])
@@ -228,18 +233,45 @@ def head(o, folder):
     subprocess.run([o.cc, "-c", "-march=armv8-a+crc", "-o", f"{folder}/head.o", f"{HERE}/head.S"], check=True)
     subprocess.run([o.cc.removesuffix("gcc") + "objcopy", "-O", "binary", "-j", ".text", f"{folder}/head.o", f"{folder}/head.bin"], check=True); return open(f"{folder}/head.bin", "rb").read()
 
+def page_of(bundle):
+    """password.img: the files of the graphics bundle in one piece, for the page where FileVault asks for the password. "GPUPAGE1", u32 files, u32 0; for each a path of 176 bytes, u64 offset, u64 size; the contents; zeros up to a whole MiB. In front of it the head of
+    recovery-part.py, which planckBoot checks. The kernel makes the folders and files anew, so what it could not make as it was stops here. Also the SHA-256 of what the kernel gets"""
+    top = os.path.basename(os.path.abspath(bundle)); found = []
+    def look(folder, path):
+        names = sorted(os.listdir(folder))
+        if not names: sys.exit(f"{bundle}: {path} is empty")
+        for name in names:
+            real, there = f"{folder}/{name}", f"{path}/{name}"; mode = os.lstat(real).st_mode
+            if stat.S_ISDIR(mode): look(real, there)
+            elif stat.S_ISREG(mode): found.append((there, open(real, "rb").read()))
+            else: sys.exit(f"{bundle}: {there} is neither a file nor a folder")
+    if not top.endswith(".bundle") or not os.path.isdir(bundle) or os.path.islink(bundle): sys.exit(f"{bundle} is not a bundle")
+    look(bundle, top); found.sort(key=lambda f: f[0].encode()); at = 16 + 192 * len(found); table, body = b"", b""
+    if len(found) > 64: sys.exit(f"{bundle} has {len(found)} files, and there is room for 64")
+    for path, b in found:
+        if not re.fullmatch(r"[A-Za-z0-9._+/-]{1,175}", path): sys.exit(f"{bundle}: {path} has a letter that is not allowed, or more than 175")
+        if not b: sys.exit(f"{bundle}: {path} is empty")
+        table += struct.pack("<176s2Q", path.encode(), at + len(body), len(b)); body += b + bytes(-len(b) % 16)
+    b = struct.pack("<8s2I", b"GPUPAGE1", len(found), 0) + table + body; b += bytes(-len(b) % MIB); n = len(b) // MIB
+    if MIB + len(b) > PAGE_MOST: sys.exit(f"{bundle} is too large: planckBoot reads {PAGE_MOST // MIB} MiB")
+    return (b"PIRECOV1" + struct.pack(f"<Q2I{n}I", len(b), MIB, n, *(zlib.crc32(b[i * MIB:(i + 1) * MIB]) for i in range(n)))).ljust(MIB, b"\0") + b, hashlib.sha256(b).digest()
+
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("kernel", "loader", "macos", "build"): a.add_argument(f"--{name}", required=True)
     for name in ("recovery", "update", "recovery-kernel"): a.add_argument(f"--{name}")
     for name in STAGES: a.add_argument(f"--add-{name}", default="")
-    a.add_argument("--restore-version", default=""); a.add_argument("--setup", type=int, default=0); a.add_argument("--trust-cache", default=""); a.add_argument("--text", action="store_true"); a.add_argument("--adtc", default="adtc"); a.add_argument("--cc", default="aarch64-none-elf-gcc"); a.add_argument("--time", type=int, default=int(time.time())); a.add_argument("out"); o = a.parse_args()
+    a.add_argument("--restore-version", default=""); a.add_argument("--setup", type=int, default=0); a.add_argument("--trust-cache", default=""); a.add_argument("--password-page", default=""); a.add_argument("--text", action="store_true"); a.add_argument("--adtc", default="adtc"); a.add_argument("--cc", default="aarch64-none-elf-gcc"); a.add_argument("--time", type=int, default=int(time.time())); a.add_argument("out"); o = a.parse_args()
     if o.restore_version and not re.fullmatch(r"\d+(\.\d+){4},\d+", o.restore_version): a.error("--restore-version is RestoreLongVersion of macOS's RestoreVersion.plist, such as 1.2.345.0.0,0")
     if o.setup not in range(100000): a.error("--setup is a number from 1 to 99999")
     if bool(o.recovery) != bool(o.update) or (o.recovery_kernel and not o.recovery): a.error("Recovery and the installer's second stage belong together: --recovery and --update, or neither; --recovery-kernel only with them")
-    second = f"{os.path.dirname(o.out) or '.'}/recovery.img"; small = ("recovery", "update"); stages = ("first", "macos") if o.recovery_kernel or not o.recovery else tuple(STAGES)
+    second, beside = (f"{os.path.dirname(o.out) or '.'}/{name}" for name in ("recovery.img", "password.img")); small = ("recovery", "update"); stages = ("first", "macos") if o.recovery_kernel or not o.recovery else tuple(STAGES)
     if o.recovery_kernel and os.path.basename(o.out).lower() == "recovery.img": a.error("recovery.img is the name of the second file: name the first one macos.img")
+    if o.password_page and os.path.basename(o.out).lower() == "password.img": a.error("password.img is the name of the file with the graphics files: name this one macos.img")
     with tempfile.TemporaryDirectory() as folder:
+        kernel = open(o.kernel, "rb").read(); knows, sums = b"PitayaPage\0" in kernel, PAGE_SUM.encode() + b"\0" in kernel       # a kernel that asks for the sum takes nothing without one, so it gets no room for it either
+        if o.password_page and not (knows and sums): sys.exit(f"{o.kernel} has no kernel that takes a password.img")
+        page, o.page_sum = page_of(o.password_page) if o.password_page else (b"", b""); o.page = knows and (not sums or bool(o.page_sum))
         o.meter = all(b"progress-meter-start\0" in open(k, "rb").read() for k in (o.kernel, o.recovery_kernel) if k)
         first = head(o, folder); memory, entry, arguments, more, stores = lay_out(o, folder, o.kernel, stages)
         if o.recovery_kernel: other = lay_out(o, folder, o.recovery_kernel, small); stores |= other[4]
@@ -258,6 +290,7 @@ def main():
         start = lambda s: struct.pack("<8s4I4Q", b"PLANCKRC", FORM, len(parts), len(gaps), s, entry, arguments, top, at + len(body)).ljust(64, b"\0")
         open(second, "wb").write((start(zlib.crc32(start(0) + rest)) + rest).ljust(at, b"\0") + body); told += "\n" + (f"{second}: {(at + len(body)) / 1e6:.1f} MB in {len(parts)} pieces")
     elif not o.recovery: told += "\nfor Recovery and the installer planckBoot needs a recovery.img beside it"
+    if page: open(beside, "wb").write(page); told += f"\n{beside}: {len(page) / 1e6:.1f} MB"
     open(o.out, "wb").write(whole); print(told)                                 # last: nothing new is there if the other file could not be made
     print(f"all stages: {common(o)}"); print("\n".join(f"{s}: {m.decode()}" for s, m in zip(STAGES, more) if s in stages or o.recovery_kernel))
 if __name__ == "__main__": main()

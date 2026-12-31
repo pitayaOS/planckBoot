@@ -18,7 +18,7 @@
 struct table { char magic[8]; u64 tree[3][2]; char more[4][256]; char build[16]; u32 image; };
 #define SCRATCH_AT 0xc0000000ul                 /* ours while this runs; the kernel does not get it before that. Recovery's disk and the RAM disk lie below it */
 #define HIGHEST 0x200000000ul                   /* 8 GiB: of more memory this is what the kernel gets */
-#define RAMDISK_ROOM 0x10000000ul
+#define RAMDISK_ROOM 0x20000000ul               /* at most; macOS 26 takes some 210 MB of it, macOS 27 some 400 */
 /* The record of the start before (stage.h), eight times: a few places do not outlive a restart on every board. The kernel's memory begins at 0x43000000 and its panic log at 0x42f80000, this loader ends below 0x41080000, and the firmware works below 1 GiB */
 #define RECORDS 0x41800000ul
 #define RECORDS_STEP 0x2a040ul
@@ -195,14 +195,18 @@ static int recovery(struct disk d, u8 *chosen, u8 *map, u64 *top)
 static int second(struct disk d, const struct table *t, u8 *chosen, u8 *map, u64 *top, u64 id)
 {
     u8 *const disk = value(map, "RAMDisk", 16); const u64 file = (u64)my.s + SCRATCH_ROOM; u32 n; char build[16]; if (!disk) return failed("tree", "no room for a RAM disk");
-    put64(disk, *top); put64(disk + 8, RAMDISK_ROOM); if (!update(d, my.s, file, my.end < 1ull << 32 ? my.end : 1ull << 32, chosen, disk, id)) return 0;
-    *top += (le64(disk + 8) + 0x3fff) & ~0x3ffful;
-    /* Which macOS did Apple send? Its programs start only with the extensions of their own build, and those are in the image. The volume is still open */
+    /* Which macOS did Apple send? Its programs start only with the extensions of their own build, and those are in the image. This comes first: of another macOS nothing else has to fit */
+    if (!update_volume(d, my.s)) return 0;
     const int r = load(&my.s->apfs, "/Info.plist", file, &n);
-    if (r || stage_string((const u8 *)file, n, "Build", build, sizeof build) < 1) { puts_("[drive] which build of macOS this is, is not said: not compared\n"); return 1; }
-    puts_("[drive] macOS of the build "); puts_(build); puts_(", the image is for "); puts_(t->build); puts_("\n");
-    if (!t->build[0] || same_text(build, t->build)) return 1;
-    my.final = 1; return failed("macOS", "Apple's installer has fetched another build than this drive's drivers are for. A newer image is needed");
+    if (r || stage_string((const u8 *)file, n, "Build", build, sizeof build) < 1) puts_("[drive] which build of macOS this is, is not said: not compared\n");
+    else {
+        puts_("[drive] macOS of the build "); puts_(build); puts_(", the image is for "); puts_(t->build); puts_("\n");
+        if (t->build[0] && !same_text(build, t->build)) { my.final = 1; return failed("macOS", "Apple's installer has fetched another build than this drive's drivers are for. A newer image is needed"); }
+    }
+    if (*top >= SCRATCH_AT) return failed("RAM disk", "the kernel leaves no room for it");
+    const u64 room = SCRATCH_AT - *top; put64(disk, *top); put64(disk + 8, room < RAMDISK_ROOM ? room & ~0x3ffful : RAMDISK_ROOM);
+    if (!update(my.s, file, my.end < 1ull << 32 ? my.end : 1ull << 32, chosen, disk, id)) return 0;
+    *top += (le64(disk + 8) + 0x3fff) & ~0x3ffful; return 1;
 }
 
 /* Wi-Fi and Bluetooth: the radio chip keeps no firmware, its driver brings it. The files lie on FIRMWARE, go behind what is there in memory, and the tree says where; the addresses are the board's. If a file or the address is missing, the node goes away and no driver starts for it. Never an address on the serial line. The tree's new end */
@@ -245,6 +249,24 @@ static u8 *sound(u8 *tree, u8 *e)
     if (!child(tree, e, "sound") || board_stepping(my.board, FDT_MAX) == 'd') return e;
     puts_("[board] sound: left out, its numbers are those of a D0\n"); return without(tree, "sound", e);
 }
+/* With FileVault on, macOS asks for the password before it can read its own volume with the graphics files. They are on FIRMWARE once more, in one file with the head of Recovery's partition; the kernel uses it for that page alone, and only with the sum that pack.py has written into the tree.
+ * It is loaded only if the volume of the macOS that starts is encrypted. If anything is missing, the page comes without them. The tree's new end */
+#define PAGE_MOST 0x8000000u
+static u8 *password_page(struct disk d, u8 *tree, u8 *e, const char *volume, u64 *top)
+{
+    u8 *const chosen = child(tree, e, "chosen"), *const map = chosen ? child(chosen, e, "memory-map") : 0, *const told = map ? value(map, "PitayaPage", 16) : 0; if (!told) return e;
+    const u32 lost = my.lost; const u64 t = clock_us(); char text_[37]; u8 group[16], *const table = (u8 *)my.s + SCRATCH_ROOM; u64 start; int locked = 0, found = 0, n = 0; const char *why = 0; u32 shift = 0; struct recovery r = { 0 };
+    if (!boot_group(volume, text_, group)) for (u32 i = 0; !locked && (start = gpt_find(d, gpt_apfs, i, my.s->queues + 5 * BLOCK)); i++) { const int is = !apfs_open(&my.s->apfs, d, start) && !apfs_look(&my.s->apfs, 0, APFS_DATA, group); found |= is; locked = is && apfs_locked(&my.s->apfs); }
+    if (!found) puts_("[page] the volume Data of this macOS was not found or did not read: if FileVault is on, its page comes without the graphics chip\n");
+    if (locked) {
+        start = gpt_find(d, gpt_efi, 0, my.s->queues + 5 * BLOCK); n = start ? fat_large(d, start, gpt_bytes, "PASSWORDIMG", (u8 *)SECOND_AT, PAGE_MOST, my.s->queues + 5 * BLOCK, &shift) : FAT_READ;
+        struct recovery_memory m = { SECOND_AT + shift, n > 0 ? n : 0 }; const struct disk there = { recovery_from_memory, &m };
+        if (n <= 0) why = n == FAT_NO_FILE ? "is not on FIRMWARE" : n == FAT_TOO_LONG ? "is too large" : "was not read"; else if (recovery_head(there, 0, n, table, &r)) why = "is something else"; else if (*top >= SCRATCH_AT || recovery_load(there, 0, table, &r, *top, SCRATCH_AT - *top, 0)) why = "is damaged or too large";
+    }
+    my.lost = lost;
+    if (!locked || why) { if (why) { puts_("[page] password.img "); puts_(why); puts_(": FileVault's page comes without the graphics chip\n"); } return drop(map, "PitayaPage", e); }
+    const u64 whole = (r.bytes + 0x3fff) & ~0x3ffful; put64(told, *top); put64(told + 8, whole); hex("[page] FileVault is on: password.img at ", *top); hex(" bytes ", r.bytes); hex(" ms ", (clock_us() - t) / 1000); puts_("\n"); *top += whole; return e;
+}
 /* Nobody shall see the pictures of the last start. Not inlined: among attempt()'s many values the address lay on the stack, and with the caches off each step then waited for the memory twice more, 3.6 s for 256 MiB */
 static __attribute__((noinline)) void wipe(u64 from, u64 to) { for (; from < to; from += 32) __asm__ volatile("stp xzr, xzr, [%0]\n stp xzr, xzr, [%0, #16]" :: "r"(from) : "memory"); }
 
@@ -280,6 +302,7 @@ static int attempt(struct disk d, u64 fdt, u64 args, int kind)
         if (my.store && !partition_iboot((u8 *)my.s + SCRATCH_ROOM)) return failed("iBoot", "no whole copy in the partition PitayaNOR");
         if (!settings(chosen, line, my.s->bank, e, command)) return 0;
         if (!(kind == STAGE_UPDATE ? second(d, t, chosen, map, &top, id) : macos(d, my.s, (u64)my.s + SCRATCH_ROOM, line, chosen, &e, id))) return 0;
+        if (kind == STAGE_MACOS || kind == STAGE_FIRST) e = password_page(d, tree, e, one.volume, &top);
     }
     wipe(end, my.end); *(volatile u64 *)(args + 32) = top; R32(args + 104) = e - tree; return 1;
 }
@@ -291,6 +314,8 @@ static void contents(const struct stage *c, int start, int keep, const char *not
     if (start == STAGE_RECOVERY && (!keep || settings_bank(chip_read, c->newest, bank, &g) != 1)) { settings_fresh(bank); puts_("[chip] settings for Recovery: none, as on a new machine\n"); }
     else hex("[chip] settings: the contents of bank ", start == STAGE_RECOVERY ? c->newest : c->from), puts_("\n");
     char command[32]; if (start == STAGE_RECOVERY && settings_text(bank, "boot-command", command, sizeof command) >= 0 && same_text(command, "recover")) { (void)settings_drop(bank, "boot-command"); puts_("[chip] settings: boot-command = recover is done with this start\n"); }
+    /* Also for the second stage, which goes first: else the word would come back behind a good installation, before its first start */
+    if ((start == STAGE_RECOVERY || start == STAGE_UPDATE) && settings_drop(bank, "recovery-boot-mode")) puts_("[chip] settings: recovery-boot-mode is done with this start\n");
     if (note[0] && settings_put(bank, STAGE_NOTE, note)) puts_("[chip] settings: no room for the count of starts\n");
 }
 
@@ -376,6 +401,10 @@ struct begin handoff(u64 fdt, u64 args, u64 entry)
     if (start == STAGE_STOP) { (void)failed(names[kind], "it was started again and again since the power came on, and never got further"); stop(PULL " " ANEW); }
     one.bank = c.newest; one.generation = c.generation; one.volume = name; one.saves = (past.meant < 0 || stage_next(&past)) && !(my.store && my.part.unread);        /* no sign that what a kernel saves is lost */
     if (start != kind) { puts_("[stage] Recovery in place of "); puts_(names[kind]); puts_("\n"); screen_words(); screen_say(kind == STAGE_MACOS ? "macOS did not start three times.\n" : "The installation did not get to its end, also not when it was tried again.\n"); screen_say("Recovery comes now. " ANEW "\n\n"); rest(WAIT); }
+    if (start == STAGE_RECOVERY && c.asked[0]) {
+        puts_("[stage] macOS asks for Recovery: "); puts_(c.asked); puts_("\n");
+        if (same_text(c.asked, "ignition-failure")) { screen_words(); screen_say("macOS could not start. Recovery comes now.\n\n"); rest(WAIT); }
+    }
     for (;;) {
         contents(&c, start, here, note); puts_("[stage] starting: "); puts_(names[start]); puts_("\n"); screen_say(greet[start]); screen_say("\n");
         if (start == STAGE_RECOVERY && !text) shown(large);

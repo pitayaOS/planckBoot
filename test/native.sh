@@ -5,6 +5,10 @@
 # SCREEN=<file.ppm>: keeps a picture of the text
 . "$(dirname "$0")/common.sh"; "${cc[@]}" -o "$T/b" "$H/board-test.c" "$H/../board.c" "$H/../machine.c" "$H/../settings.c" "$H/../screen.c"; "${cc[@]}" -Wno-unused-function -o "$T/r" "$H/recovery-test.c" "$H/../recovery.c" "$H/../apfs.c" "$H/../nvme.c"
 
+# ---- the volume for the page where FileVault asks for the password ----
+{ sed -n '/^static u8 \*value(/,/^}/p; /^static u8 \*drop(/,/^}/p' "$H/../fetch.c"; sed -n '/^static void put64(/p; /^#define PAGE_MOST /p; /^static u8 \*password_page(/,/^}/p' "$H/../one.c"; } > "$T/page.h"
+"${cc[@]}" -Wno-unused-function -DPAGE_PARTS="\"$T/page.h\"" -o "$T/page" "$H/page-test.c" "$H/../recovery.c"; head -c 5000192 /dev/urandom > "$T/volume"; python3 -B "$H/../recovery-part.py" make "$T/volume" "$T/password.img" > /dev/null; is "FileVault's page: its volume is loaded only for an encrypted macOS, whole, and nothing else changes" "$("$T/page" "$T/password.img" 2>&1 | head -5)" fine
+
 # ---- the board ----
 tree() { python3 -B "$H/fdt.py" "$T/tree" "$@"; { "$T/b" "$T/tree" 2>&1 || true; } | head -3; }; part() { local w=$1; shift; tree "$@" | sed -E "s/.*($w [^ ]*).*/\1/"; } # one word of the answer, and what stands behind it
 N="serial 0123456789abcdef address 020304050607"; S="screen e9000000 1280 720 5120"

@@ -79,7 +79,7 @@ int main(int argc, char **argv)
     if (look && strcmp(argv[5], "-")) { u32 k = 0; for (const char *c = argv[5]; *c && k < 32; c++) if (*c != '-') { const int v = hex(*c); if (v < 0) return 2; group[k / 2] = k & 1 ? group[k / 2] | v : v << 4; k++; } }
     for (u32 i = 0; i < count && e; i++) { n = i; bent = 0; if (!(e = apfs_open(a, d, starts[i]))) e = look ? apfs_look(a, volume, atoi(argv[4]), strcmp(argv[5], "-") ? group : 0) : apfs_mount(a, volume, 0); if (hidden(e)) return 1; if (e && e != APFS_NO_VOLUME && e != APFS_NONE) break; }
     if (e) { printf("%s\n", names[-e]); return 0; }
-    if (look) { printf("partition %d, %s\n", n, apfs_sealed(a) ? "sealed" : "not sealed"); return 0; }
+    if (look) { printf("partition %d, %s%s\n", n, apfs_sealed(a) ? "sealed" : "not sealed", apfs_locked(a) ? ", locked" : ""); return 0; }
     int wrong = 0; for (int i = 5; i < argc; i++) wrong |= compare(argv[4], argv[i]);
     return wrong;
 }

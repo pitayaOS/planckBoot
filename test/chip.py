@@ -107,6 +107,13 @@ CHIPS = {
     "macos-policy-of-another-state": (R, 0, 0, "unfinished", lambda: installed(C()).save(boop_storage_misc=misc(3))),
     "recover": (R, 0, 0, "asked", lambda: installed(C()).save(boot_command="recover")),
     "recover-in-the-middle-of-an-installation": (R, 0, 0, "asked", lambda: begun(step()).save(boot_command="recover")),
+    "macos-asks-for-recovery": (R, 0, 0, "macos asks", lambda: installed(C()).save(recovery_boot_mode=b"ignition-failure\0")),
+    "macos-asks-without-a-zero": (R, 0, 0, "macos asks", lambda: installed(C()).save(recovery_boot_mode="unused")),
+    "the-first-start-asks-for-recovery": (R, 0, 0, "macos asks", lambda: done(C()).save(recovery_boot_mode=b"ignition-failure\0")),
+    "an-empty-word-asks-for-nothing": (M, 0, 0, "macos", lambda: installed(C()).save(recovery_boot_mode=b"\0")),
+    "nobody-asks-any-more": (M, 0, 0, "macos", lambda: installed(C()).save(recovery_boot_mode=b"ignition-failure\0").save(recovery_boot_mode=None)),
+    "a-waiting-second-stage-goes-first": (U, 0, 0, None, lambda: step().save(recovery_boot_mode=b"ignition-failure\0")),
+    "a-second-stage-that-did-not-end-goes-first": (U, 2, 2, None, lambda: begun(step()).save(recovery_boot_mode=b"ignition-failure\0")),
     "another-word-for-the-start": (M, 0, 0, "macos", lambda: installed(C()).save(boot_command="recovery")),
     "installed-again-over-a-macos": (U, 1, 1, "again", lambda: begun(ready(installed(C()), installation=OTHER_INSTALLATION, group=OTHER_GROUP))),
 

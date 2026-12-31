@@ -132,11 +132,13 @@ int apfs_look(struct apfs *a, const char *volume, u32 role, const u8 *group)
 
 int apfs_sealed(const struct apfs *a) { return (le64(a->path[1] + 56) & 0x20) != 0; }
 
+int apfs_locked(const struct apfs *a) { return !(le64(a->path[1] + 264) & 1); }
+
 int apfs_mount(struct apfs *a, const char *volume, u32 role)
 {
     int e = apfs_look(a, volume, role, 0); if (e) return e;
     const u8 *v = a->path[1]; const u64 needs = le64(v + 56), tree = le64(v + 136);
-    if (!(le64(v + 264) & 1)) return APFS_ENCRYPTED;
+    if (apfs_locked(a)) return APFS_ENCRYPTED;
     if (needs & ~0xbull) return APFS_UNKNOWN;                                   /* known: both ways to compare names, and dataless snapshots. Not 0x20, sealed: its extents are in a tree of their own */
     a->folds = needs & 1;
     if ((e = map(a, le64(v + 128), &a->volume_objects))) return e;

@@ -9,7 +9,7 @@
 #endif
 
 static u64 at; static u32 width, height, stride, point, columns, rows, column, row, last, still /* the scale of the mark that is there, or 0 */, narrow;
-static u32 bar, bar_scale;                                                      /* the bar below the mark: how far it is full, in points of the screen; 0: there is none */
+static u32 bar, bar_scale;                                                      /* the bar below the mark: how far it is full, in points of the screen, and 1 more; 0: there is none */
 
 void screen_begin(const struct board_screen *s)
 {
@@ -46,7 +46,7 @@ void screen_mark(u32 scale)
 #endif
 }
 /* 234 x 18 points, times the scale. What is to be seen of it is 6 points high and round at its ends, with an edge of one point; the full part is brighter, and round as well */
-enum { BAR = 234, FRAME = 18, HIGH = 6, ROUND = 3, CAP = 9, EDGE = 61, INSIDE = 38, FULL = 204, FINE = 16 };
+enum { BAR = 234, FRAME = 18, HIGH = 6, ROUND = 3, EDGE = 61, INSIDE = 38, FULL = 204, FINE = 16 };
 static u32 share(u32 i, u32 j, u32 scale, u32 radius)                           /* how much of the point i, j lies within that radius around the middle of the round end: of FINE * FINE */
 {
     const int r = 2 * FINE * radius, middle = 2 * FINE * ROUND * scale; u32 n = 0;
@@ -62,10 +62,10 @@ static u32 bar_at(u32 x, u32 j, u32 wide, int full, u32 scale)                  
 void screen_bar(u32 scale, u32 part)
 {
     const u32 wide = BAR * scale, x = (width - wide) / 2, y = 94 * height / 100 - (34 + FRAME / 2 - (FRAME - HIGH) / 2) * scale; if (!at || narrow || !still || !scale || width < wide || height < 200 * scale) return;
-    const u32 full = (wide - 2 * CAP * scale) * ((part < 65536 ? part : 65535) * 1024 / 65535) / 1024 + 2 * CAP * scale; if (bar && bar_scale == scale && full <= bar) return;
-    const u32 from = !bar || bar_scale != scale ? 0 : bar - CAP * scale, to = from ? full : wide;
-    for (u32 j = 0; j < HIGH * scale; j++) { volatile u32 *const line = (volatile u32 *)(at + (u64)(y + j) * stride + 4 * x); for (u32 i = from; i < to; i++) line[i] = 0xff000000 | (i < full ? bar_at(i, j, full, 1, scale) : bar_at(i, j, wide, 0, scale)) * 0x010101; }
-    bar = full; bar_scale = scale;
+    const u32 full = wide * ((part < 65536 ? part : 65535) * 1024 / 65535) / 1024; const int anew = !bar || bar_scale != scale; if (!anew && full < bar) return;
+    const u32 from = anew ? 0 : bar - 1, to = anew ? wide : full;               /* what is full ends straight, as the kernel's does without its argument `meter` */
+    for (u32 j = 0; j < HIGH * scale; j++) { volatile u32 *const line = (volatile u32 *)(at + (u64)(y + j) * stride + 4 * x); for (u32 i = from; i < to; i++) line[i] = 0xff000000 | bar_at(i, j, wide, i < full, scale) * 0x010101; }
+    bar = full + 1; bar_scale = scale;
 }
 void screen_line(u32 r) { if (!at || still) return; row = r < rows ? r : rows - 1; column = 0; box(0, (row + 1) * 10 * point, width, 10 * point, 0xff000000); }
 

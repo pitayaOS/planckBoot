@@ -13,5 +13,7 @@ int recovery_head(struct disk d, u64 start, u64 size, u8 *table, struct recovery
 /* The disk to `to` (aligned to 4096), where there is `room`; behind it zeros up to a page of 16 KiB. A piece whose sum is wrong is read again. `each` is told after every piece, or 0 */
 int recovery_load(struct disk d, u64 start, const u8 *table, struct recovery *r, u64 to, u64 room, void (*each)(u32 done, u32 all));
 /* The UUID of the volume in the disk that now lies at `at`, as text */
+struct recovery_memory { u64 at, bytes; };                                      /* the context of a struct disk that is in the memory already */
+int recovery_from_memory(void *memory, u64 byte, void *to, u64 bytes);
 struct apfs; int recovery_volume(struct apfs *a, u64 at, u64 bytes, char uuid[37]);
 #endif

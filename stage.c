@@ -7,12 +7,20 @@
  *   one-time-boot-command = post-upgrade, or boop-storage-misc begins with 2 after a success      the policy is only proposed: the first start after the installation
  *   boop-storage-misc begins with 1, and a volume is named     macOS
  *   boot-command = recover                                     Recovery, once: one.c takes the command out of what the kernel gets and saves
+ *   recovery-boot-mode = ignition-failure or another word      Recovery, once, as on a Mac: macOS could not start and asks for it. An installation whose second stage waits or did not end goes first
  *   anything else                                              the first part of the installation never ended, or never began */
 #include "settings.h"
 #include "stage.h"
 
 static int is(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 static void get(const u8 *bank, const char *name, char *to, u32 room) { if (settings_text(bank, name, to, room) < 0) to[0] = 0; }
+/* macOS saves the word with a zero behind it, so as bytes */
+static int asks(const u8 *bank, char word[24])
+{
+    u8 b[64]; const int n = settings_bytes(bank, "recovery-boot-mode", b, sizeof b); int k = 0;
+    for (int i = 0; i < n && b[i] && k < 23; i++) word[k++] = (b[i] >= 'a' && b[i] <= 'z') || b[i] == '-' ? b[i] : '?';
+    word[k] = 0; return k > 0;
+}
 static int policy(const u8 *bank) { u8 misc[24]; const int n = settings_bytes(bank, "boop-storage-misc", misc, sizeof misc); return n > 0 ? misc[0] : 0; }
 
 /* The newest whole bank of those in `left`, which loses it; its number, -1: none; -2: the chip does not read */
@@ -60,6 +68,7 @@ int stage_choose(int (*read)(u32, u8 *, u32), u8 *bank, u8 *spare, struct stage 
         if (k == -2) return -2;
         s->why = "the second part of the installation did not end, and the settings to repeat it are gone"; return 0;
     }
+    if (asks(bank, s->asked)) { s->kind = STAGE_RECOVERY; s->why = "macOS asks for it (recovery-boot-mode)"; return 0; }
     if (is(once, "post-upgrade")) { s->kind = STAGE_FIRST; s->why = "the installation is done"; return 0; }
     if (slot == 2 && (is(outcome, "initial_engine_fail_forward") || is(outcome, "initial_engine_success") || is(outcome, "success"))) {
         /* The word is taken out of the settings by the start itself, so a bank like this one means that such a start did not end. Not so after fail_forward: there the second stage was cut off in its last seconds */

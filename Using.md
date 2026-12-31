@@ -6,7 +6,7 @@ At each start planckBoot looks at the drive and at the settings and decides what
 
 | What it finds | What it starts |
 |---|---|
-| no macOS on the drive, or the setting `boot-command = recover` | macOS Recovery |
+| no macOS on the drive, a macOS that asks for Recovery because it could not start, or the setting `boot-command = recover` | macOS Recovery |
 | another macOS on the drive was chosen on Apple's start page, the first page of Recovery | that one, once; with "Always use" from then on |
 | an installation that Apple's installer has begun | the installer's second stage; after three failed attempts, Recovery |
 | an installation that has just finished | the first start of the new macOS |
@@ -23,6 +23,7 @@ planckBoot reads these words in macOS's settings (`nvram`):
 | Setting | What it does |
 |---|---|
 | `boot-command=recover` | the next start is Recovery |
+| `recovery-boot-mode` | the same: with it macOS asks for Recovery when it could not start |
 | `pitaya-text-<the first 8 letters of the volume group>=1` | the next start of this macOS has a login in text in place of the desktop, with the kernel's messages on the screen. It counts for that one start; if macOS stops before it has saved its settings, it can come once more. It needs a kernel that knows `text-start`, and an image that closes the protected folders (`--setup`): with them open, launchd leaves out in every start what is switched off. Don't set it by hand: [`raspi-config`](https://github.com/pitayaOS/PiUtilities) does, together with what macOS needs for it, and again at each login in text; it also leads back to the desktop. Set alone, the desktop comes and each key counts twice, in that one start. A planckBoot that can do this says `pitaya-text` = 2 in `/chosen` of macOS's device tree. See [Security](#security) |
 | `pitaya-setup-<the first 8 letters of the volume group>=<number>` | [PitayaSetup](https://github.com/pitayaOS/PitayaSetup) has done its job; see [Security](#security) |
 
@@ -75,9 +76,17 @@ Recovery is a raw disk image, taken out of Apple's installer. The three device t
           --build 25G450 build/macos.img
 ```
 
-`--build` is the build of macOS that the drivers are for. If Apple's installer has fetched another one, planckBoot does not start its second stage. After an update of macOS you need a new `macos.img`.
+`--build` is the build of macOS that the drivers are for: 25G450 is macOS 26.7.5, 26C91 is 27.3.1. If Apple's installer has fetched another one, planckBoot does not start its second stage. After an update of macOS you need a new `macos.img`.
+
+A drive's files are for one version of macOS. planckBoot does not support an upgrade from macOS 26 to 27, nor the two beside each other on one drive: install macOS 27 on an empty drive.
 
 `--text` is for developers: a start then shows the kernel's text on the screen and on the serial line. `--add-recovery`, `--add-update`, `--add-first` and `--add-macos` give one stage more boot arguments: `--add-macos="serial=3"`, with the equals sign. With `--time` the same input makes the same file, byte for byte.
+
+### macOS 27
+
+- Take XNU and the device trees from the same release as planckBoot: macOS 27 asks for things in both that macOS 26 does not know.
+- macOS's collection needs `com.apple.iokit.IOTimeSyncFamily` and `com.apple.plugin.IOgPTPPlugin`. Without them the screen keeps the kernel's text.
+- A device tree of your own names the form of Apple's certificates in `chosen`: `secureboot-certificate-format` and `cryptex1-certificate-format` are `"x509"`, `secureboot-key-scheme` and `cryptex1-key-scheme` are `"rsa4096"`. Without them the installer stops after Apple's approval.
 
 ### The kernel's exception level
 
@@ -140,6 +149,7 @@ The trees in [DeviceTrees](https://github.com/pitayaOS/DeviceTrees) fit as they 
 
 - **Programs' signatures.** Some programs for the Raspberry Pi, such as the graphics files, are not signed by Apple. Give `pack.py` a list of them, `--trust-cache=<file>` (a trust cache of version 2, up to 169 programs), and the installed macOS checks signatures and trusts these programs too. The check is weaker than on a Mac as long as the device tree switches System Integrity Protection off (`lp-sip0`): a program that was changed after it was signed can still start. For an image with [PitayaSetup](https://github.com/pitayaOS/PitayaSetup), `--setup=<number of its job>` closes the protected folders as soon as that job is done, and then such a program does not start. Without a list it checks none. Recovery, the installer and the first start after an installation never do.
 - **There is no secure boot and no Secure Enclave.** Whoever can write to the drive decides what starts. planckBoot checks that Apple's files belong together, but no signatures.
+- **Recovery.** Without FileVault it asks for no password: whoever can start it at the Pi has root in its Terminal, and can read and change what is on the drive. With FileVault it asks for a user's password, and the volume with your files stays locked until somebody unlocks it. Without a Secure Enclave that is not the protection of a Mac: don't count on it against somebody who has the Pi in hand.
 - **A start with a login in text** (`pitaya-text-...`) can be asked for by root alone. In that start launchd treats root as if System Integrity Protection were off: root can switch off, stop and signal Apple's own services, and set environment variables for them. The protected folders stay closed, and the next ordinary start is as strict as always. Not every effect of this is known. The kernel's messages, network addresses among them, are on the screen before anybody has logged in.
 - **The machine's number.** Apple's servers approve an installation for a machine's number (ECID). A Pi has none, so planckBoot makes one from the board's serial number. It is always the same for a board.
 - **What the machine calls itself** is in the device tree. Apple's installer needs a machine that it knows, such as its virtual Mac, `VirtualMac2,1`.

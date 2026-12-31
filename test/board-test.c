@@ -52,7 +52,7 @@ static int start(const char *file)
                 const u32 p = points[y * (stride / 4) + x]; if (x < x0 || x >= x0 + wide || y < y0 || y >= y0 + 6 * scale) { if (p != before[y * (stride / 4) + x]) { wrong("the bar is written beside its place"); return 0; } continue; }
                 if (p != (0xff000000 | (p & 255) * 0x010101)) wrong("a colour in the bar"); if (y == y0 + 3 * scale && (p & 255) > 150) full++;
             }
-            const u32 want = (wide - 18 * scale) * ((part < 65536 ? part : 65535) * 1024 / 65535) / 1024 + 18 * scale; if (full > want || full + 2 < want || full < last) { printf("part %u: %u points, not %u\n", part, full, want); wrong("the bar is not as full as it should be"); return 0; } last = full;
+            const u32 want = wide * ((part < 65536 ? part : 65535) * 1024 / 65535) / 1024; if (full > want || full + 2 < want || full < last) { printf("part %u: %u points, not %u\n", part, full, want); wrong("the bar is not as full as it should be"); return 0; } last = full;
         }
         screen_bar(scale, 65536); memcpy(one, points, n); screen_bar(scale, 100); screen_bar(scale, 65535); if (memcmp(one, points, n)) wrong("the bar goes back"); free(one);
         screen_words(); screen_bar(scale, 30000); if (light(0, height)) wrong("a bar where there are words"); screen_mark(scale);

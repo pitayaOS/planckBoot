@@ -11,6 +11,7 @@ struct stage {
     u32 newest, generation, from;       /* the number of the bank in force, which the kernel is told whatever contents it gets: it writes the next one */
     u32 failed;                         /* attempts at this stage that the settings tell of */
     const char *why;                    /* what decided */
+    char asked[24];                     /* the word with which macOS asks for Recovery (recovery-boot-mode), its letters alone; "": it does not */
     char mark[32], boot[128], alt[128]; /* of the bank in force: our own note (STAGE_NOTE), boot-volume, alt-boot-volume (or "::<group>", if only the installer's target is known); "" if not there */
 };
 /* Reads all banks. `bank`: 65536 bytes, the contents for the kernel afterwards; `spare`: as many. 0: chosen; -1: there is something in the chip, but no whole bank: nothing of it may be overwritten; -2: the chip does not read */

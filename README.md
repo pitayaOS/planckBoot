@@ -7,6 +7,7 @@ planckBoot shows its mark on the screen, with a progress bar if the kernel can t
 ## What you need
 
 - a Raspberry Pi 5 with at least 4 GB of memory
+- macOS 26.7.5 or 27.3.1
 - an NVMe drive with sectors of 512 bytes. planckBoot can start from an SD card (SDHC or SDXC) too, but there is no driver yet with which macOS runs from one
 - a W25Q128 flash chip on the header, for the settings that a Mac keeps in such a chip, or [a partition of the drive](Using.md#a-partition-in-place-of-the-chip) in its place
 - a kernel collection: [XNU for the Raspberry Pi 5](https://github.com/pitayaOS/xnu), the drivers ([BroadcomBCM2712](https://github.com/pitayaOS/BroadcomBCM2712), [RP1](https://github.com/pitayaOS/RP1)) and Apple's extensions
@@ -26,6 +27,8 @@ You need a Mac, Python 3, [adtc](https://github.com/pitayaOS/adtc) and `aarch64-
           --macos ../DeviceTrees/raspberrypi/rpi5-macos.dts \
           --build 25G450 build/macos.img
 ```
+
+For macOS 27.3.1 it is `--build 26C91`.
 
 [Using.md](Using.md) has the options, the layout of the drive, the wiring of the chip and what the device trees need.
 
