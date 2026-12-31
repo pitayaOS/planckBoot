@@ -24,13 +24,6 @@ check("which bank", have.pop("bank"), "2 generation 43"); check_all("variables, 
 check_all("the smallest room that is enough", [(k, test("room", f, k), want) for k, want in (("plain", "10 9"), ("empty", "1 0"), ("mixed", "256 10"), ("long", "256 255"))])
 both = nvram.bank({"a": b"1", "twice": b"new", "b": b"2"}, {"twice": b"old", "c": b"3"}, generation=7); d = chip.Chip(); d.write(chip.FIRST, both); f2 = write("both", d.data); check("one that is in both parts: the later counts", test("newest", f2, "twice"), "bank 0 generation 7\ntwice 3 new 3 6e6577")
 for name, count, left in (("twice", "2", ({"a": b"1", "b": b"2"}, {"c": b"3"})), ("a", "1", ({"twice": b"new", "b": b"2"}, {"twice": b"old", "c": b"3"})), ("tw", "0", ({"a": b"1", "twice": b"new", "b": b"2"}, {"twice": b"old", "c": b"3"}))): check(f"without {name!r}", (test("drop", f2, name, T + "/out"), open(T + "/out", "rb").read() == nvram.bank(*left, generation=7)), (count, True))
-def chip_of(bank): d = chip.Chip(); d.write(chip.FIRST, bank); return bytes(d.data)
-rest = {"a": b"pitaya-text=1", "pitaya-text2": b"1", "z": b"9"}
-def once(where, value):
-    """What counts, and what is left of the bank: all but the word, whichever part it was in"""
-    common, system = dict(rest), {"y": b"8"}; (common if where else system)["pitaya-text"] = value; open(T + "/once", "wb").write(chip_of(nvram.bank(common, system, generation=7))); r = test("once", T + "/once", "pitaya-text", T + "/out"); return r, open(T + "/out", "rb").read() == nvram.bank(rest, {"y": b"8"}, generation=7)
-check_all("a word for one start: only a plain 1 counts, and it is gone in any case", [((where, v), once(where, v), (want, True)) for where in (0, 1) for v, want in ((b"1", "1"), (b"0", "0"), (b"11", "0"), (b"", "0"), (b"1\0", "0"), (b"\1", "0"), (b"1 ", "0"), (b"\xff", "0"), (b"x" * 300, "0"))])
-open(T + "/once", "wb").write(chip_of(nvram.bank(rest, {}, generation=7))); check("without it nothing changes", (test("once", T + "/once", "pitaya-text", T + "/out"), open(T + "/out", "rb").read() == nvram.bank(rest, {}, generation=7)), ("0", True)); check("and at the start after it is not there", test("once", T + "/once", "pitaya-text", T + "/out"), "0")
 check_all("damaged variables: no bad access", [(s, r if "CRASH" in r else "", "") for s, r in all_of(lambda s: (s, test("newest", f, *values, HARM=s)), range(1, 301))])
 
 # ---- the iBoot in the chip: two copies, each with a head that has a number; of the higher one the approval counts ----

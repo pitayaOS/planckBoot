@@ -30,8 +30,15 @@ u32 trust_module(const u8 *m, u64 size);
 /* The flags of System Integrity Protection (lp-sip0) that macOS gets: `now`, the tree's, without the one that lets root write to protected folders. With that one a program that was changed after it was signed still starts. Only if the image has a list of
  * our own (`ours`), and only once PitayaSetup has written, as `done`, the number of the job that the image has (`job`; 0: none): it installs into such folders, and a new number opens them again */
 u32 boot_protection(u32 now, u32 ours, u32 job, const char *done);
-/* The setting in which PitayaSetup writes that number: pitaya-setup-<the first 8 letters of the volume group>, as the settings are the machine's and there may be more than one macOS on it. 21 letters and the zero */
-void boot_setup(const char *group, char to[22]);
+/* The name of a setting that belongs to one macOS: `name` and the first 8 letters of its volume group, as the settings are the machine's and there may be more than one macOS on it. At most 21 letters and the zero.
+ * pitaya-setup-...: there PitayaSetup writes that number */
+void boot_named(const char *name, const char *group, char to[22]);
+/* Whether this start of macOS has a login in text in place of the desktop: the setting pitaya-text-... is "1". `can`: whether this start can give it. The setting is taken out of the bank in any case, which the kernel gets and saves: macOS sets it anew when
+ * the login is there, so one that saves and does not come so far has its desktop at the next start. 1: a login in text; 0: nobody asks for it; -1: asked for, and not given */
+int boot_text(u8 *bank, const char *group, int can);
+/* What such a start takes of the kernel's arguments: the keyboard for the console, the kernel's text, and all of it on the monitor. As one piece behind what is there, the owner's own too, as the last of two equal ones counts. `line`: 1024 bytes with the zero.
+ * 1: there is room for all of it; `add`: it stands there now */
+int boot_text_words(u8 *line, int add);
 /* com.apple.os.update-<the first hash>: the snapshot that macOS starts from. 85 bytes with the zero */
 void root_snapshot(const u8 blob[ROOT_HASH], char to[85]);
 void upper_hex(const u8 *from, u32 bytes, char *to);                            /* and a zero */

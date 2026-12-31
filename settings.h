@@ -12,8 +12,6 @@ int settings_text(const u8 *bank, const char *name, char *to, u32 room);
 int settings_bytes(const u8 *bank, const char *name, u8 *to, u32 room);
 /* Takes a variable out of the bank, which stays whole; how many there were. The chip is not touched: the kernel writes the bank, without it, the next time that it writes anything */
 int settings_drop(u8 *bank, const char *name);
-/* A word that counts for one start: 1, it is there and is just "1". Taken out in any case */
-int settings_once(u8 *bank, const char *name);
 /* The board's own serial number from the firmware's (flattened) tree, the root's property serial-number: 8 to 20 letters and digits, the rest of the 32 bytes
  * zero. Its length, or -1. `room`: how far the tree may be read. The number is never printed. */
 int board_serial(const u8 *fdt, u32 room, u8 out[32]);

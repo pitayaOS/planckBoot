@@ -1,8 +1,8 @@
 // Copyright 2026 Alex Garcia
 // SPDX-License-Identifier: Apache-2.0
 /* launch.c: the entries of planckBoot, at 0x41000000, and the last step into the kernel. EL2, MMU off
- *   +0x20 enter: x0 = the kernel's entry, x1 = boot_args: the random number generator ready, then EL1h with the MMU off
- *   +0x30 secondary.S, for PSCI: cores 1 to 3 to EL1; stays there while the kernel runs
+ *   +0x20 enter: x0 = the kernel's entry, x1 = boot_args: the random number generator ready, then the kernel with the MMU off, at EL2h or EL1h (leave.S)
+ *   +0x30 secondary.S, for PSCI: cores 1 to 3 into the kernel at the same level; stays there while the kernel runs
  *   +0x40 handoff (one.c): x0 = the firmware's device tree, x1 = boot_args, x2 = the kernel's entry; returns x0 = the entry, x1 = the boot_args to start with
  * head.S and pack.py know these places. At +0x18 is the number of this agreement, planckB2, which pack.py looks for. At +0x00 and +0x10 is nothing. */
 typedef unsigned int u32; typedef unsigned long u64;
@@ -39,6 +39,19 @@ void handoff(u64 fdt, u64 args) {
     puts_("\n");
 }
 
+/* The level at which all cores enter the kernel. leave.S reads it, on cores 1 to 3 too, while the kernel runs. Not 0 here, so that it is in the file */
+volatile u32 kernel_level __asm__("kernel_level") = 2;
+void leave(u64 entry, u64 x0) __asm__("leave") __attribute__((noreturn));
+/* Is this word in the kernel's arguments? The memory is read byte by byte, as the MMU is off */
+static int word(const char *line, const char *w)
+{
+    for (int i = 0, start = 1; i < 1024 && line[i]; start = line[i++] == ' ') {
+        int n = 0; while (start && i + n < 1024 && w[n] && line[i + n] == w[n]) n++;
+        if (start && !w[n] && (i + n == 1024 || !line[i + n] || line[i + n] == ' ')) return 1;
+    }
+    return 0;
+}
+
 /* The generator (RNG200): registers and the order of the steps as in NetBSD's rng200.c and rng200reg.h; the bit that switches it on as in OpenBSD's bcm2711_rng.c (CREDITS.md) */
 void enter(u64 entry, u64 args) {
     __asm__ volatile("msr daifset, #15");
@@ -50,13 +63,9 @@ void enter(u64 entry, u64 args) {
     u64 t = 0; while (!(R32(RNG + 0x24) & 0xff) && t < 450000) { delay_us(10); t += 10; }
     hex("\n[launch] rng200 now control=", R32(RNG)); hex(" status=", R32(RNG + 0x18)); hex(" fifo=", R32(RNG + 0x24));
     hex("\n[launch] entry=", entry); hex(" boot_args=", args); hex(" hdr=", R32(args));
-    puts_("\n[launch] to EL1\n"); while (R32(UART + 0x18) & 8) ;
-    W(cntp_ctl_el0, 0); W(cntv_ctl_el0, 0);
-    W(hcr_el2, 1UL << 31); W(cnthctl_el2, 3); W(cntvoff_el2, 0); W(cptr_el2, 0x33ff); W(hstr_el2, 0);
-    W(vttbr_el2, 0); W(mdcr_el2, (RD(pmcr_el0) >> 11) & 31); W(vpidr_el2, RD(midr_el1)); W(vmpidr_el2, RD(mpidr_el1));
+    if (word((const char *)args + 108, "el2=0") || *(volatile u64 *)((entry & ~0xffful) + 8) != 0x324c457461554e58ul) kernel_level = 1;      /* "XNUatEL2" */
+    puts_(kernel_level == 2 ? "\n[launch] to EL2\n" : "\n[launch] to EL1\n"); while (R32(UART + 0x18) & 8) ;
     W(sctlr_el2, RD(sctlr_el2) & ~0x1000ul);                                    /* as the firmware had it (head.S) */
-    W(sctlr_el1, 0x30D00800); W(spsr_el2, 0x3c5); W(elr_el2, entry);
-    register u64 x0 __asm__("x0") = args;
-    __asm__ volatile("dsb sy\n ic iallu\n tlbi alle1\n dsb sy\n isb\n mov x1, #0\n mov x2, #0\n mov x3, #0\n eret" :: "r"(x0));
+    leave(entry, args);
     __builtin_unreachable();
 }

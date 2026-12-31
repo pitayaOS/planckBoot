@@ -118,8 +118,8 @@ def tree(o, stage, folder, *places):
             m[0][:] = [p for p in m[0] if p[0] != "love"] + [["love", o.restore_version.encode() + b"\0", 0]]
         if o.meter:                                                                 # one bar on the screen from planckBoot into the kernel. Numbers that count for nothing until planckBoot has written its own
             names = ("progress-meter-start", "progress-meter-end"); chosen = child(root, "chosen"); chosen[0][:] = [p for p in chosen[0] if p[0] not in names] + [[names[0], b"\xff" * 4, 0], [names[1], bytes(4), 0]]
-        if stage == "macos":                                                        # planckBoot says 1 there, or takes it out
-            chosen = child(root, "chosen"); chosen[0][:] = [p for p in chosen[0] if p[0] != "pitaya-text"] + [["pitaya-text", bytes(4), 0]]
+        if stage == "macos":                                                        # planckBoot writes 2 and 1 there, or takes them out
+            chosen = child(root, "chosen"); names = ("pitaya-text", "text-start"); chosen[0][:] = [p for p in chosen[0] if p[0] not in names] + [[name, bytes(4), 0] for name in names]
         if o.setup and stage == "macos":
             chosen = child(root, "chosen"); chosen[0][:] = [p for p in chosen[0] if p[0] != "pitaya-setup"] + [["pitaya-setup", u32(o.setup), 0]]
     except Wrong as e: sys.exit(f"{source}: {e}")

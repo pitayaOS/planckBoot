@@ -145,7 +145,7 @@ code = pack("setup.img", setup="70000", trust_cache=f"{T}/own")[0]; check("the n
 check("no number that PitayaSetup would not take", [pack("setup2.img", setup=n)[0] for n in ("-1", "100000", "x")], [2] * 3)
 meters = lambda trees_: [(t["chosen"].get("progress-meter-start"), t["chosen"].get("progress-meter-end")) for t in trees_]; knows = write("knows", open(kernel, "rb").read() + b"progress-meter-start\0".ljust(16384, b"\0")); code = pack("meter.img", kernel=knows)[0]
 check("one bar into the kernel: only if the kernel knows it, and with numbers that count for nothing yet", (code, meters(look_in("meter.img")[2]) if not code else None, meters(its)), (0, [(b"\xff" * 4, bytes(4))] * 3, [(None, None)] * 3))
-check("room for the word that a text start is understood, in macOS's tree alone", [t["chosen"].get("pitaya-text") for t in its], [None, None, bytes(4)])
+check("room for the two words of a start with a login in text, in macOS's tree alone", [[t["chosen"].get(k) for k in ("pitaya-text", "text-start")] for t in its], [[None, None], [None, None], [bytes(4), bytes(4)]])
 code = pack("love.img", restore_version="25.7.450.0.0,0")[0]; love = lambda trees_: [t.get("chosen/manifest-properties", {}).get("love") for t in trees_]; check("the version of macOS is in all three trees, and only if it is given", (code, love(look_in("love.img")[2]) if not code else None, love(its)), (0, [b"25.7.450.0.0,0\0"] * 3, [None] * 3))
 check("no other form of a version", [pack("love2.img", restore_version=v)[0] for v in ("25.7.450", "26.7.5", "25.7.450.0.0", "25.7.450.0.0,x", " 25.7.450.0.0,0")], [2] * 5)
 

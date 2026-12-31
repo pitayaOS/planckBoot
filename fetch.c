@@ -280,25 +280,25 @@ static int macos(struct disk d, struct scratch *s, u64 file, u8 *line, u8 *chose
     if (!r && !root_hash((const u8 *)root, long_, "csys", (const u8 *)ticket, size, blob)) write(base, blob, ROOT_HASH);
     else return failed("base_system_root_hash.img4", r ? apfs_error(r) : "of an unknown form, or not the one that the approval names");
     if (!trust_lists(s, chosen, e, path, n, file + 0x300000, (const u8 *)ticket, size)) return 0;
-    u8 *const job = value(chosen, "pitaya-setup", 4), *const protection = value(asmb, "lp-sip0", 8); char done[8], word[22]; boot_setup(group, word);
+    u8 *const job = value(chosen, "pitaya-setup", 4), *const protection = value(asmb, "lp-sip0", 8); char done[8], word[22]; boot_named("pitaya-setup-", group, word);
     if (!post && job && protection && settings_text(bank, word, done, sizeof done) > 0) {
         const u32 now = le32(protection), then = boot_protection(now, one.ours, le32(job), done); for (int i = 0; i < 4; i++) *(volatile u8 *)(protection + i) = then >> 8 * i;
         if (then != now) puts_("[drive] what PitayaSetup installs is in its place: protected folders are closed\n");
     }
     if (one.other) (void)settings_drop(bank, "alt-boot-volume");                /* the choice is done with, whichever of the two starts: macOS saves the settings without it */
-    /* A start with a text console in place of the desktop: only with this argument the keyboard goes there. If there is no room for it, all goes on without */
-    if (!post && settings_once(bank, "pitaya-text")) {
-        static const char keys[] = "hid-legacy-shim=1"; n = 0; while (n < 1023 && line[n]) n++;
-        if (n + sizeof keys <= 1023 && argument(line, keys)) puts_("[drive] macOS: the keyboard goes to the text console, for this start\n");
-    }
+    /* A login in text in place of the desktop. What it takes goes together: the arguments, and the word in the tree by which the kernel lets launchd leave the window system out. Not if the tree has no place for that word, if there is no room for the arguments,
+     * or if what macOS saves may be lost: then the start would come again and again */
+    const int understood = !post && one.saves && value(chosen, "text-start", 4) && boot_text_words(line, 0), asked = post ? 0 : boot_text(bank, group, understood), console = asked > 0 && boot_text_words(line, 1);
+    if (asked) puts_(console ? "[drive] macOS: a login in text in place of the desktop, for this start\n" : "[drive] macOS: the setting for a login in text does not count in this start: the desktop\n");
     if (settings_drop(bank, "one-time-boot-command") && !post) puts_("[chip] settings: an unknown one-time-boot-command, left out\n");
     /* Every start of an installed macOS on Apple silicon goes through the small system (the kernel's bsdmgroot_bootable): there launchd looks for work that waits, as a data volume still to be filled (.com.apple.templatemigration), and then changes to
      * the system volume. No argument for that; with -nobsdmgroot the data volume stayed empty. Only after an installation or update Apple's loader has two: from memory, and what to do */
     if (post && !argument(line, "-bsdmgroot-ramdisk -post-upgrade")) return 0;
     write(uuid, (const u8 *)group, 37); write(preboot, (const u8 *)group, 37);
     puts_("[drive] macOS: group "); puts_(group); short_hash(", approval ", nsih); short_hash(", system volume ", system + 16); puts_(sealed ? " (sealed)" : " (NOT sealed)"); puts_(post ? ", first start after the installation\n" : "\n");
-    /* last of all, as this may move the tree behind it. The first is a promise: a word for one start is understood, and what macOS saves in this start is there at the next one */
-    u8 *const knows = value(chosen, "pitaya-text", 4); if (knows && !post && one.saves) wle(knows, 1); else e = drop(chosen, "pitaya-text", e);
+    /* last of all, as this may move the tree behind it. The first is a promise: 2, all that a login in text takes is given in one start for the word, and what macOS saves in this start is there at the next one. An older planckBoot, which gives the keyboard alone, says 1 */
+    u8 *const knows = value(chosen, "pitaya-text", 4); if (knows && understood) wle(knows, 2); else e = drop(chosen, "pitaya-text", e);
+    u8 *const says = value(chosen, "text-start", 4); if (says && console) wle(says, 1); else e = drop(chosen, "text-start", e);
     if (post) { *end = without(chosen, "boot-object-manifests", e); puts_("[drive] the local policy is not handed on: it is only proposed at this start\n"); return 1; }
     u8 *const manifests = child(chosen, e, "boot-object-manifests");
     if (manifests && value(manifests, "lpol", 16)) {

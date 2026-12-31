@@ -133,11 +133,25 @@ u32 boot_protection(u32 now, u32 ours, u32 job, const char *done)
     return ours && job && i && !done[i] && n == job ? now & ~2u : now;          /* CSR_ALLOW_UNRESTRICTED_FS */
 }
 
-void boot_setup(const char *group, char to[22])
+void boot_named(const char *name, const char *group, char to[22])
 {
-    static const char name[] = "pitaya-setup-"; u32 n = 0; for (; name[n]; n++) to[n] = name[n];
+    u32 n = 0; for (; name[n]; n++) to[n] = name[n];
     for (int i = 0; i < 8; i++) to[n + i] = group[i];
     to[n + 8] = 0;
+}
+
+int boot_text(u8 *bank, const char *group, int can)
+{
+    char name[22], v[2]; boot_named("pitaya-text-", group, name); const int asked = settings_text(bank, name, v, sizeof v) == 1 && v[0] == '1';
+    return !settings_drop(bank, name) ? 0 : asked && can ? 1 : -1;
+}
+
+int boot_text_words(u8 *line, int add)
+{
+    static const char words[] = " hid-legacy-shim=1 -v vcmirror=1"; u32 n = 0; while (n < 1024 && line[n]) n++;
+    if (n + sizeof words > 1024) return 0;
+    for (u32 i = 0; add && i < sizeof words; i++) line[n + i] = words[i];
+    return 1;
 }
 
 void root_snapshot(const u8 blob[ROOT_HASH], char to[85])

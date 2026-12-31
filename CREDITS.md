@@ -22,7 +22,7 @@ What planckBoot knows about the hardware and about macOS comes from the document
 | The I2C specification; VESA: E-DDC; HDMI 2.0 | documents | `DataLine.hpp`, `monitor.cpp`: how a monitor is asked, and what it is told |
 | Winbond: the W25Q128JV's data sheet | document | `nor.c`: the two commands that are sent |
 | The Raspberry Pi 5's device tree, as its firmware hands it to a kernel, and Raspberry Pi's [documentation of config.txt](https://www.raspberrypi.com/documentation/computers/config_txt.html) | read as a description of the board | `board.c`, `handoff.c`: memory, screen, serial number, count of starts |
-| Arm: *Architecture Reference Manual*, DDI 0487; *PSCI*, DEN 0022 | documents | `launch.c`, `secondary.S`, `counter24.S` |
+| Arm: *Architecture Reference Manual*, DDI 0487; *PSCI*, DEN 0022 | documents | `launch.c`, `secondary.S`, `leave.S`, `counter24.S` |
 
 `SDHost.hpp`, `SDTypes.hpp` and `test/SDModel.hpp` are from the SD card's driver for macOS, and `DataLine.hpp` and `test/WireModel.hpp` from the display's, both of the same project ([BroadcomBCM2712](https://github.com/pitayaOS/BroadcomBCM2712)) and under this licence. The driver may have a newer state of them. Where the HDMI ports are, and which of their bits `monitor.cpp` reads, is from recordings on a Raspberry Pi 5.
 
@@ -48,7 +48,7 @@ Nothing of Apple's is here. What macOS expects of the program that starts it is 
 | `stage.c` | what the settings say at each step of an installation | the settings in a chip during an installation; the names also in Apple's iBEC for virtual Macs |
 | `boot.c`, `boot.h`, `im4p.h` | how a local policy, an approval and the fingerprints of the system volumes belong together | Apple's programs: iBEC for virtual Macs, `apfs.kext`, `AppleVPBootPolicy.kext` |
 | `fetch.c` | which values the kernel is told, where, and which of them stop the start when they are wrong | the same programs, XNU, and the kernel's own messages on the Raspberry Pi |
-| `launch.c`, `secondary.S`, `pack.py` | the state in which the kernel is entered, its boot arguments | XNU |
+| `launch.c`, `leave.S`, `pack.py` | the state in which the kernel is entered, its boot arguments | XNU |
 
 ## EDK2
 

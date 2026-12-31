@@ -45,7 +45,6 @@ int main(int argc, char **argv)
         if (getenv("HARM")) { u32 x = atoi(getenv("HARM")) * 2654435761u + 1; for (u32 i = 1 + rest(&x) % 40; i--;) bank[rest(&x) % 3 ? 32 + rest(&x) % 300 : 32 + rest(&x) % (SETTINGS_BANK - 32)] = rest(&x); }
         for (int i = 3; i < argc; i++) { const int a = settings_text(bank, argv[i], text, 256), b = settings_bytes(bank, argv[i], v, 256); printf("%s %d %s %d ", argv[i], a, a < 0 ? "" : text, b); show("", v, b < 0 ? 0 : b); }
         if (getenv("HARM")) { for (int i = 3; i < argc; i++) settings_drop(bank, argv[i]); settings_put(bank, "one", "more"); }
-    } else if (!strcmp(argv[1], "once") && argc > 4) { printf("%d\n", settings_once(bank, argv[3])); FILE *f = fopen(argv[4], "wb"); fwrite(bank, 1, SETTINGS_BANK, f); fclose(f);
     } else if (!strcmp(argv[1], "drop") && argc > 4) { printf("%d\n", settings_drop(bank, argv[3])); FILE *f = fopen(argv[4], "wb"); fwrite(bank, 1, SETTINGS_BANK, f); fclose(f); }
     else if (!strcmp(argv[1], "room") && argc > 3) { u32 a = 1, b = 0; while (a < 256 && settings_text(bank, argv[3], text, a) < 0) a++; while (b < 256 && settings_bytes(bank, argv[3], v, b) < 0) b++; printf("%u %u\n", a, b); }
     else return 2;

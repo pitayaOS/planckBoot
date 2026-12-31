@@ -23,6 +23,7 @@ planckBoot reads these words in macOS's settings (`nvram`):
 | Setting | What it does |
 |---|---|
 | `boot-command=recover` | the next start is Recovery |
+| `pitaya-text-<the first 8 letters of the volume group>=1` | the next start of this macOS has a login in text in place of the desktop, with the kernel's messages on the screen. It counts for that one start; if macOS stops before it has saved its settings, it can come once more. It needs a kernel that knows `text-start`, and an image that closes the protected folders (`--setup`): with them open, launchd leaves out in every start what is switched off. Don't set it by hand: [`raspi-config`](https://github.com/pitayaOS/PiUtilities) does, together with what macOS needs for it, and again at each login in text; it also leads back to the desktop. Set alone, the desktop comes and each key counts twice, in that one start. A planckBoot that can do this says `pitaya-text` = 2 in `/chosen` of macOS's device tree. See [Security](#security) |
 | `pitaya-setup-<the first 8 letters of the volume group>=<number>` | [PitayaSetup](https://github.com/pitayaOS/PitayaSetup) has done its job; see [Security](#security) |
 
 ## Memory
@@ -77,6 +78,12 @@ Recovery is a raw disk image, taken out of Apple's installer. The three device t
 `--build` is the build of macOS that the drivers are for. If Apple's installer has fetched another one, planckBoot does not start its second stage. After an update of macOS you need a new `macos.img`.
 
 `--text` is for developers: a start then shows the kernel's text on the screen and on the serial line. `--add-recovery`, `--add-update`, `--add-first` and `--add-macos` give one stage more boot arguments: `--add-macos="serial=3"`, with the equals sign. With `--time` the same input makes the same file, byte for byte.
+
+### The kernel's exception level
+
+planckBoot starts the kernel at EL2 if the kernel is made for it, and at EL1 otherwise. Take the kernel and planckBoot from the same release: an older planckBoot starts every kernel at EL1.
+
+If a start at EL2 makes trouble, `el2=0` in the boot arguments gives a start at EL1 with the same kernel, for example `--add-macos="el2=0"`. The serial line says `to EL2` or `to EL1`.
 
 ### Two files
 
@@ -133,6 +140,7 @@ The trees in [DeviceTrees](https://github.com/pitayaOS/DeviceTrees) fit as they 
 
 - **Programs' signatures.** Some programs for the Raspberry Pi, such as the graphics files, are not signed by Apple. Give `pack.py` a list of them, `--trust-cache=<file>` (a trust cache of version 2, up to 169 programs), and the installed macOS checks signatures and trusts these programs too. The check is weaker than on a Mac as long as the device tree switches System Integrity Protection off (`lp-sip0`): a program that was changed after it was signed can still start. For an image with [PitayaSetup](https://github.com/pitayaOS/PitayaSetup), `--setup=<number of its job>` closes the protected folders as soon as that job is done, and then such a program does not start. Without a list it checks none. Recovery, the installer and the first start after an installation never do.
 - **There is no secure boot and no Secure Enclave.** Whoever can write to the drive decides what starts. planckBoot checks that Apple's files belong together, but no signatures.
+- **A start with a login in text** (`pitaya-text-...`) can be asked for by root alone. In that start launchd treats root as if System Integrity Protection were off: root can switch off, stop and signal Apple's own services, and set environment variables for them. The protected folders stay closed, and the next ordinary start is as strict as always. Not every effect of this is known. The kernel's messages, network addresses among them, are on the screen before anybody has logged in.
 - **The machine's number.** Apple's servers approve an installation for a machine's number (ECID). A Pi has none, so planckBoot makes one from the board's serial number. It is always the same for a board.
 - **What the machine calls itself** is in the device tree. Apple's installer needs a machine that it knows, such as its virtual Mac, `VirtualMac2,1`.
 - **The local policy** that Apple's installer leaves on the drive is handed to macOS, as on a Mac.
@@ -155,7 +163,7 @@ If one is missing, macOS starts without Wi-Fi or without Bluetooth, and the seri
 | File | What it does |
 |---|---|
 | `head.S`, `counter24.S` | the beginning of `macos.img`: puts the pieces in their places, checks them, sets the system counter to 24 MHz |
-| `launch.c`, `secondary.S`, `handoff.c` | the step from the firmware's state to the kernel's, for all four cores |
+| `launch.c`, `secondary.S`, `leave.S`, `handoff.c` | the step from the firmware's state to the kernel's, for all four cores |
 | `one.c`, `stage.c` | which stage comes, and what it needs |
 | `pcie.c`, `nvme.c`, `apfs.c`, `fat.c` | reading the drive |
 | `card.cpp`, `SDHost.hpp`, `SDTypes.hpp` | reading an SD card |

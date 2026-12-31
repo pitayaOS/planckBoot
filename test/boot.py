@@ -27,7 +27,8 @@ sip = [("done, with a list of ours", "1f7f", 5, 1, "1", "1f7d"), ("another numbe
         ("an image without a setup", "1f7f", 5, 0, "0", "1f7f"), ("a new job", "1f7f", 5, 2, "1", "1f7f"), ("an older job", "1f7f", 5, 1, "2", "1f7f"), ("nothing written", "1f7f", 5, 1, "", "1f7f"),
         *((f"written as {w!r}", "1f7f", 5, 1, w, "1f7f") for w in ("01", " 1", "1 ", "1x", "x1", "-1", "11", "100001", "4294967297"))]
 check_all("protected folders are closed only once the image's own setup is done", [(what, test("protection", *map(str, row)), then) for what, *row, then in sip])
-check("each macOS has a word of its own for it", test("setup", "40E54394-A22A-48A9-8861-08BCCE97729A"), "pitaya-setup-40E54394 ##")
+A = "40E54394-A22A-48A9-8861-08BCCE97729A"; check("each macOS has a setting of its own for it", [test("named", w, A) for w in ("pitaya-setup-", "pitaya-text-")], ["pitaya-setup-40E54394 ##", "pitaya-text-40E54394 ##"])
+
 check_all("lists of other lengths", [(what, test("module", write("module", b)), str(n)) for what, b, n in rows])
 
 # ---- the local policy ----
@@ -51,6 +52,16 @@ rows = [("there is one", img4.img4(disk, ticket), hangs), ("and something behind
 check_all("the approval that hangs on a file", [(what, test("approval", write("stitched", b)), want) for what, b, want in rows]); write("stitched", img4.img4(disk, ticket)); bare = write("bare", disk)
 def harm(seed): return seed, [x for x in (test("approval", T + "/stitched", HARM=seed), test("approval", bare, HARM=seed)) if "CRASH" in x], []
 check_all("the same, damaged: no bad access", all_of(harm, range(1, 301)))
+
+# ---- a login in text in place of the desktop ----
+W, rest = "pitaya-text-40E54394", {"a": b"pitaya-text-40E54394=2", "pitaya-text-40E5439": b"2", "pitaya-text-40E54395": b"2", "pitaya-text": b"1", "z": b"9"}
+def text(value, can=1, where="common"):
+    """Its answer, and what the setting is afterwards; all others have to be as they were"""
+    parts = {"common": dict(rest), "system": {"y": b"8"}}; parts[where].update({W: value} if value is not None else {}); have = test("text", write("text", nvram.bank(parts["common"], parts["system"], generation=7)), A, str(can), T + "/after")
+    left = nvram.variables(open(T + "/after", "rb").read()); now = {**left["2system"], **left["2common"]}; mine = now.pop(W, None); return have, mine, now == {**rest, "y": b"8"}
+asks = [("nobody asks", None, 1, "0"), ("1", b"1", 1, "1"), *((f"nothing that counts: {v!r}", v, 1, "-1") for v in (b"", b"0", b"2", b"11", b"1 ", b"x", b"1" * 300, b"1\0", b"1\xff")), ("1, and this start cannot give it", b"1", 0, "-1"), ("cannot, and nobody asks", None, 0, "0")]
+WORDS = " hid-legacy-shim=1 -v vcmirror=1"; check_all("its arguments: whole or not at all", [(n, test("words", str(n)), f"1 1 1{WORDS}|{n + 32}" if fits else f"0 1 0|{n}") for n, fits in ((0, 1), (8, 1), (990, 1), (991, 1), (992, 0), (1000, 0), (1023, 0))])
+check_all("a login in text: who gets it, and the setting is gone afterwards", [((what, where), text(v, can, where), (want, None, True)) for what, v, can, want in asks for where in ("common", "system")])
 
 # ---- which macOS, and which policy, by the settings ----
 G = "ABCDEF01-2345-6789-ABCD-EF0123456789"; good = f"{G} bytes {G.replace('-', '').lower()}"

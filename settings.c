@@ -71,11 +71,6 @@ int settings_drop(u8 *bank, const char *name)
     return found;
 }
 
-int settings_once(u8 *bank, const char *name)
-{
-    u8 v[2]; const int n = settings_bytes(bank, name, v, sizeof v); (void)settings_drop(bank, name); return n == 1 && v[0] == '1';
-}
-
 int settings_bank(int (*read)(u32, u8 *, u32), u32 i, u8 *bank, u32 *generation)
 {
     for (int again = 0; again < 3; again++) {                                   /* damaged in the chip, or only on the way? */
