@@ -3,7 +3,7 @@
  * fat.c: reads a file from the root folder of a FAT file system, for the loader. The format: Microsoft's "FAT32 File System Specification". Read only; FAT12 is not read. */
 #include "fat.h"
 
-struct fat { struct disk disk; u64 start, bytes, held, table, data; u8 *block; u32 cluster, clusters; int wide; };
+struct fat { struct disk disk; u64 start, bytes, held, table, data; u8 *block; u32 cluster, clusters, length; int wide; };
 
 /* The bytes at `at`, which do not go over a boundary of 4096. 0: not read */
 static const u8 *bytes(struct fat *f, u64 at)
@@ -41,6 +41,10 @@ static u8 short_sum(const u8 *p) { u8 s = 0; for (int i = 0; i < 11; i++) s = (u
 /* The file: its length, 0 or more, and its first cluster */
 static int look(struct fat *g, struct disk disk, u64 start, u64 most, const char *name, u32 room, u8 *block, u32 *begin)
 {
+    u8 folder[11]; u32 part = 0; while (part < 9 && name[part] && name[part] != '/') part++;       /* a folder before it, as its short name has it: 8 letters, and no ending */
+    const int inside = name[part] == '/'; if (inside && (!part || part > 8)) return FAT_NO_FILE;
+    for (u32 i = 0; inside && i < 11; i++) { const char c = i < part ? name[i] : ' '; folder[i] = c >= 'a' && c <= 'z' ? c - 32 : c; }
+    if (inside) name += part + 1;
     u32 letters = 0; while (letters < 65 && name[letters]) letters++; if (!letters || letters > 64) return FAT_NO_FILE;
     int left = -1; u8 sum = 0;                                                  /* of a long name, over the bounds of clusters too */
     struct fat f = { .disk = disk, .start = start, .bytes = BLOCK, .held = ~0ul, .block = block };
@@ -51,26 +55,33 @@ static int look(struct fat *g, struct disk disk, u64 start, u64 most, const char
     f.clusters = (all - before) / per; f.wide = f.clusters >= 65525; f.cluster = sector * per; f.bytes = (u64)all * sector; f.table = (u64)kept * sector; f.data = before * sector;
     if (f.clusters < 4085 || f.wide != !roots || (u64)size * sector / (f.wide ? 4 : 2) < f.clusters + 2) return FAT_NONE;
     if (f.clusters > (most / sector - before) / per) f.clusters = (most / sector - before) / per;                                  /* what lies behind the partition is not the file system's */
-    u32 c = f.wide ? le32(b + 44) : 0, first = 0, length = 0; int e, found = 0;
+    u32 c = f.wide ? le32(b + 44) : 0, first = 0, length = 0; int e, found = 0, top = 1, want = inside;      /* top: this is the root folder; want: the folder is looked for, and not yet the file */
     if (f.wide && (c < 2 || c >= f.clusters + 2)) return FAT_DAMAGED;
-    for (u32 turns = 0, end = 0; !found && !end; turns++) {                     /* the root folder: a chain of clusters, or with FAT16 one piece before them */
-        const u64 at = f.wide ? f.data + (u64)(c - 2) * f.cluster : f.data - roots * 32; const u32 n = f.wide ? f.cluster : roots * 32;
+    for (u32 turns = 0, end = 0; !found && !end; turns++) {                     /* a folder: a chain of clusters, or the root folder of FAT16, one piece before them */
+        const int chain = f.wide || !top; const u64 at = chain ? f.data + (u64)(c - 2) * f.cluster : f.data - roots * 32; const u32 n = chain ? f.cluster : roots * 32; u32 next = 0;
         if ((u64)turns * f.cluster >= 65536 * 32) return FAT_DAMAGED;           /* a folder has 65536 entries at most: this one leads back into itself */
-        for (u32 i = 0; i < n && !found; i += 32) {
+        for (u32 i = 0; i < n && !found && !next; i += 32) {
             const u8 *p = bytes(&f, at + i); if (!p) return FAT_READ;
             if (!p[0]) { end = 1; break; }
+            if (want) {
+                int same = p[0] != 0xe5 && (p[11] & 0x3f) != 0x0f && (p[11] & 0x18) == 0x10; for (int k = 0; k < 11; k++) same &= p[k] == folder[k];
+                if (same) next = le16(p + 26) | (f.wide ? le16(p + 20) << 16 : 0), want = 0;
+                if (same && (next < 2 || next >= f.clusters + 2)) return FAT_DAMAGED;
+                continue;
+            }
             if (letters != 11 && p[0] != 0xe5 && (p[11] & 0x3f) == 0x0f) { (void)piece(p, name, letters, &left, &sum); continue; }
             const int whole = left == 0 && sum == short_sum(p); left = -1;
             if (p[0] == 0xe5 || (p[11] & 0x18)) continue;                       /* deleted; the volume's name, long names, folders */
             int same = 1; if (letters != 11) same = whole; else for (int k = 0; k < 11; k++) same &= p[k] == (u8)name[k];
             if (same) { found = 1; first = le16(p + 26) | (f.wide ? le16(p + 20) << 16 : 0); length = le32(p + 28); }
         }
-        if (!f.wide) break;
+        if (next) { c = next; top = 0; turns = ~0u; left = -1; continue; }      /* and now in that folder, from its beginning */
+        if (!chain) break;
         if (!found && !end) { if ((e = following(&f, &c))) return e == -2 ? FAT_READ : FAT_DAMAGED; if (!c) break; }
     }
     if (!found) return FAT_NO_FILE;
-    if (length > room || length > 0x7fffffff) return FAT_TOO_LONG;
-    *g = f; *begin = first; return length;
+    f.length = length; *g = f; *begin = first; if (room == ~0u) return 0;        /* fat_runs() */
+    return length > room || length > 0x7fffffff ? FAT_TOO_LONG : (int)length;
 }
 int fat_file(struct disk disk, u64 start, u64 most, const char *name, u8 *to, u32 room, u8 *block)
 {
@@ -113,4 +124,29 @@ int fat_large(struct disk disk, u64 start, u64 most, const char *name, u8 *to, u
         done += run;
     }
     return length;
+}
+int fat_runs(struct disk disk, u64 start, u64 most, const char *name, u8 *block, struct fat_runs *r)
+{
+    struct fat f; u32 first; int e = look(&f, disk, start, most, name, ~0u, block, &first); r->disk = disk; r->bytes = r->room = 0; r->runs = 0; if (e) return e;
+    if (f.cluster % BLOCK) return FAT_SMALL;
+    for (r->bytes = f.length; r->room < r->bytes; r->room += f.cluster) {
+        if (first < 2 || first >= f.clusters + 2) return FAT_DAMAGED;           /* also when the chain ends before the file does */
+        const u64 at = start + f.data + (u64)(first - 2) * f.cluster; const u32 k = r->runs;
+        if (k && r->run[k - 1].at + r->run[k - 1].bytes == at) r->run[k - 1].bytes += f.cluster;
+        else if (k == FAT_RUNS) return FAT_SCATTERED;
+        else { r->run[k].at = at; r->run[k].bytes = f.cluster; r->runs++; }
+        if (r->room + f.cluster < r->bytes && (e = following(&f, &first))) return e == -2 ? FAT_READ : FAT_DAMAGED;
+    }
+    return 0;
+}
+int fat_part(void *runs, u64 byte, void *to, u64 bytes)
+{
+    struct fat_runs *const r = runs; u64 before = 0, done = 0; if ((byte | bytes | (u64)to) % BLOCK || byte > r->room || bytes > r->room - byte) return -1;
+    for (u32 i = 0; i < r->runs && done < bytes; before += r->run[i++].bytes) {
+        const u64 at = byte + done - before; if (at >= r->run[i].bytes) continue;
+        const u64 n = r->run[i].bytes - at < bytes - done ? r->run[i].bytes - at : bytes - done;
+        const int e = r->disk.read(r->disk.context, r->run[i].at + at, (u8 *)to + done, n); if (e) return e;
+        done += n;
+    }
+    return 0;
 }

@@ -1,7 +1,7 @@
 // Copyright 2026 Alex Garcia
 // SPDX-License-Identifier: Apache-2.0
 /* handoff.c: /chosen/bootloader of the firmware's own device tree, of this very start, for macOS (PiUtilities asks for it).
- * pack.py leaves a node chosen/bootloader with one property "room" in Apple's tree; here it becomes a node with those of the six
+ * pack.py leaves a node chosen/bootloader with one property "room" in Apple's tree; here it becomes a node with those of the
  * properties below that the firmware has, byte for byte, and the place of the bootloader's settings in the memory; or, if anything at all is wrong with the firmware's tree, it goes away.
  * Never /chosen/bootloader/usb (numbers of the owner's drive), never a value of our own ("signed" is missing if the firmware has none).
  * Everything is read and written by bytes: the MMU is off. */
@@ -13,13 +13,14 @@ static void wle(u8 *p, h32 v) { for (int i = 0; i < 4; i++) *(volatile u8 *)(p +
 /* is the string at p, which may not go on past e, s? */
 static int same(const u8 *p, const u8 *e, const char *s) { for (; p < e; p++, s++) { if (*p != (u8)*s) return 0; if (!*s) return 1; } return 0; }
 
-static const struct { char name[17]; u8 exact, most; } wanted[6] = {
-    { "boot-mode", 4, 4 }, { "partition", 4, 4 }, { "signed", 4, 4 }, { "build-timestamp", 4, 4 }, { "update-timestamp", 4, 4 }, { "version", 0, 128 } };
+static const struct { char name[17]; u8 exact, most; } wanted[] = {
+    { "boot-mode", 4, 4 }, { "partition", 4, 4 }, { "tryboot", 4, 4 }, { "signed", 4, 4 }, { "build-timestamp", 4, 4 }, { "update-timestamp", 4, 4 }, { "version", 0, 128 } };
+enum { WANTED = sizeof wanted / sizeof *wanted };
 struct found { const u8 *at; h32 size; };
 
 /* The firmware's tree (a flattened one): fills f, says how many; 0 if there is no such node, or the tree is not right. */
-static int firmware_settings(const u8 *t, h32 room, struct found f[6]) {
-    for (int i = 0; i < 6; i++) f[i].at = 0, f[i].size = 0;
+static int firmware_settings(const u8 *t, h32 room, struct found f[WANTED]) {
+    for (int i = 0; i < WANTED; i++) f[i].at = 0, f[i].size = 0;
     if (room < 40 || be(t) != 0xd00dfeed) return 0;
     h32 total = be(t + 4), to = be(t + 8), so = be(t + 12), last = be(t + 24), to_size = be(t + 36), so_size = be(t + 32);
     if (total < 40 || total > room || last > 17 || be(t + 20) < 17 || so > total || so_size > total - so || to > total || to_size > total - to || to & 3) return 0;   /* to: the nodes, so: the names of the properties */
@@ -43,7 +44,7 @@ static int firmware_settings(const u8 *t, h32 room, struct found f[6]) {
             if (e - p < 8 || depth == 0) return 0;
             h32 size = be(p), name = be(p + 4); p += 8;
             if (size > (h64)(e - p) || ((size + 3) & ~3u) > (h64)(e - p) || name >= so_size) return 0;
-            if (in == 3 && depth == 3) for (int i = 0; i < 6; i++) if (same(s + name, se, wanted[i].name)) {
+            if (in == 3 && depth == 3) for (int i = 0; i < WANTED; i++) if (same(s + name, se, wanted[i].name)) {
                 if (f[i].at || (wanted[i].exact ? size != wanted[i].exact : size == 0 || size > wanted[i].most)) return 0;
                 if (!wanted[i].exact) for (h32 k = 0; k < size; k++) if (k == size - 1 ? p[k] != 0 : p[k] < 32 || p[k] > 126) return 0;   /* a text and nothing behind it: a wrong length cannot take a neighbour along */
                 f[i].at = p; f[i].size = size; n++;
@@ -96,14 +97,14 @@ static u8 *add(u8 *p, const char *name, const u8 *v, h32 size) {
 static int hand_off(const u8 *fdt, h32 fdt_room, const u8 *region, u8 *tree, h32 *size) {
     u8 *e = tree + *size, *all = node_end(tree, e, 0), *chosen, *node; h32 room = 0;
     if (!all || !(chosen = child(tree, e, "chosen")) || !(node = child(chosen, e, "bootloader")) || !prop(node, "room", &room, 0)) return -1;
-    struct found f[6]; int n = fdt ? firmware_settings(fdt, fdt_room, f) : 0;
+    struct found f[WANTED]; int n = fdt ? firmware_settings(fdt, fdt_room, f) : 0;
     u8 *end = node_end(node, e, 0), *p = node; h32 need = 8 + 36 + 12;
-    for (int i = 0; n && i < 6; i++) if (f[i].at) need += 36 + ((f[i].size + 3) & ~3u);
+    for (int i = 0; n && i < WANTED; i++) if (f[i].at) need += 36 + ((f[i].size + 3) & ~3u);
     if (need > (h64)(end - node)) n = 0;
     const int more = n && region && need + 36 + 16 <= (h64)(end - node);
     if (n) {
         wle(p, 1 + n + more); wle(p + 4, 0); p = add(p + 8, "name", (const u8 *)"bootloader", 11);
-        for (int i = 0; i < 6; i++) if (f[i].at) p = add(p, wanted[i].name, f[i].at, f[i].size);
+        for (int i = 0; i < WANTED; i++) if (f[i].at) p = add(p, wanted[i].name, f[i].at, f[i].size);
         if (more) p = add(p, "config-region", region, 16);
     } else wle(chosen + 4, le(chosen + 4) - 1);
     *size -= end - p;

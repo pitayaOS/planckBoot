@@ -51,6 +51,20 @@ int settings_bytes(const u8 *bank, const char *name, u8 *to, u32 room)
     return found;
 }
 
+int settings_there(const u8 *bank, const char *name)
+{
+    for (u32 at = 32; at + 16 <= SETTINGS_BANK;) {
+        const u32 size = le16(bank + at + 2) * 16, e = at + size; if (size < 16 || size > SETTINGS_BANK - at) break;
+        for (u32 p = at + 16; p < e && bank[p]; p++) {
+            u32 k = 0; while (name[k] && p + k < e && bank[p + k] == (u8)name[k]) k++;
+            if (!name[k] && p + k < e && bank[p + k] == '=') return 1;
+            while (p < e && bank[p]) p++;
+        }
+        at = e;
+    }
+    return 0;
+}
+
 int settings_drop(u8 *bank, const char *name)
 {
     int found = 0;
@@ -95,6 +109,32 @@ void settings_fresh(u8 *bank)
     head(bank, "2nvram", 32); head(bank + 32, "2system", SETTINGS_BANK / 4); head(bank + 32 + SETTINGS_BANK / 4, "2common", SETTINGS_BANK - 32 - SETTINGS_BANK / 4); seal(bank);
 }
 
+int settings_take(u8 *bank, const u8 *from, const char *name)
+{
+    u32 part = 0, first = 0, bytes = 0;                                         /* in `from`: the head of the part, the variable, and its length without the zero behind it */
+    for (u32 at = 32; !bytes && at + 16 <= SETTINGS_BANK;) {
+        const u32 size = le16(from + at + 2) * 16, e = at + size; if (size < 16 || size > SETTINGS_BANK - at) return -1;
+        for (u32 p = at + 16; !bytes && p < e && from[p]; p++) {
+            u32 k = 0, q = p; while (name[k] && p + k < e && from[p + k] == (u8)name[k]) k++;
+            while (q < e && from[q]) q++;
+            if (!name[k] && p + k < e && from[p + k] == '=') { part = at; first = p; bytes = q - p; }
+            p = q;
+        }
+        at = e;
+    }
+    if (!bytes) return -1;
+    settings_drop(bank, name);
+    for (u32 at = 32; at + 16 <= SETTINGS_BANK;) {
+        const u32 size = le16(bank + at + 2) * 16, e = at + size; u32 p = at + 16; if (size < 16 || size > SETTINGS_BANK - at) return -1;
+        int same = 1; for (int i = 4; i < 16; i++) same &= bank[at + i] == from[part + i];
+        if (!same) { at = e; continue; }
+        while (p < e && bank[p]) { while (p < e && bank[p]) p++; p++; }         /* behind the last one */
+        if (p > e || bytes + 2 > e - p) return -1;
+        for (u32 i = 0; i < bytes; i++) bank[p++] = from[first + i];
+        bank[p] = 0; seal(bank); return 0;
+    }
+    return -1;
+}
 int settings_put(u8 *bank, const char *name, const char *value)
 {
     settings_drop(bank, name);

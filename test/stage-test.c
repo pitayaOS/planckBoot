@@ -4,9 +4,11 @@
  *   state <image of a chip> <generation, or 0> [file for the kernel's settings]     what stage.c makes of it; with a generation: as if that bank had been the last one written (newer ones blank)
  *   reads <image of a chip>     each read fails once: how many of them stage.c has noticed; each read brings one wrong byte once: how often its answer is still the same. "<reads> <noticed> <the same>"
  *   limit <note> <count> <wanted> <failed> <generation> <file with the record of the start before, or -> [file for this one's]
+ *   back <image of a chip> <file to write>     the settings in force without the words of an update: "<update> <reverted> <whether they name a macOS> <whole>"     way <kind> <update> <reverted> <found> <able> <old>     what stage_way() answers
+ *   trial <image of a chip> <the start> <another macOS was chosen>     stage_trial()
  *   next <note> <count>: whether the settings were saved in the start before
  *   config <text>     string <file> <key> <room>     fresh <file to write> [name=value]...     note
- * HARM=<seed>: some bytes of the settings are other ones */
+ * HARM=<seed>: some bytes of the settings are other ones. OLD=1, for limit: the macOS from before an update is there */
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +53,13 @@ int main(int argc, char **argv)
         if (argc > 4) { FILE *f = fopen(argv[4], "wb"); fwrite(bank, 1, sizeof bank, f); fclose(f); }
         printf("%s newest %u generation %u from %u %s failed %u whole %d boot \"%s\" alt \"%s\" note \"%s\": %s\n", names[s.kind], s.newest, s.generation, s.from, s.fresh ? "fresh" : "kept", s.failed, whole, s.boot, s.alt, s.mark, s.why); return 0;
     }
+    if (argc > 3 && !strcmp(argv[1], "back")) {
+        const int fd = open(argv[2], O_RDONLY); if (fd < 0 || pread(fd, area, sizeof area, SETTINGS_FIRST) != sizeof area) return 2;
+        laid(); u32 g; if (stage_choose(from_area, bank, spare, &s) || s.fresh || settings_bank(from_area, s.newest, bank, &g) != 1) { printf("none\n"); return 0; }
+        const int r = stage_back(bank); memcpy(area, bank, sizeof bank); laid(); printf("%d %d %d %d\n", s.update, s.reverted, r, settings_bank(from_area, 0, spare, &g)); FILE *f = fopen(argv[3], "wb"); fwrite(bank, 1, sizeof bank, f); return fclose(f) != 0;
+    }
+    if (argc > 4 && !strcmp(argv[1], "trial")) { if (stage_choose((pread(open(argv[2], O_RDONLY), area, sizeof area, SETTINGS_FIRST) == sizeof area ? laid() : (void)0, from_area), bank, spare, &s)) return 2; printf("%d\n", stage_trial(&s, atoi(argv[3]), atoi(argv[4]))); return 0; }
+    if (argc > 7 && !strcmp(argv[1], "way")) { s = (struct stage){ .kind = atoi(argv[2]), .update = atoi(argv[3]), .reverted = atoi(argv[4]) }; puts(names[stage_way(&s, atoi(argv[5]), atoi(argv[6]), atoi(argv[7]))]); return 0; }
     if (argc > 2 && !strcmp(argv[1], "reads")) {
         static u8 other[SETTINGS_BANK]; struct stage t; const int fd = open(argv[2], O_RDONLY); if (fd < 0 || pread(fd, area, sizeof area, SETTINGS_FIRST) != sizeof area) return 2;
         laid(); const int r = stage_choose(from_area, bank, spare, &s); const long all = reads; long noticed = 0, equal = 0;
@@ -64,7 +73,7 @@ int main(int argc, char **argv)
         const u32 image = getenv("IMAGE") ? strtoul(getenv("IMAGE"), 0, 16) : 0x1234abcd; struct stage_record r; struct stage_past p, now; char note[32]; u32 came; const u32 count = atoi(argv[3]), generation = atoi(argv[6]);
         FILE *f = fopen(argv[7], "rb"); const int known = f && fread(&r, sizeof r, 1, f) == 1 && stage_recall(&r, count, generation, image, &p); if (f) fclose(f);
         if (!known) stage_read_note(argv[2], count, image, &p);
-        const int k = stage_limit(&p, atoi(argv[4]), atoi(argv[5]), &came, &now); stage_note(&now, count, image, note);
+        const int k = stage_limit(&p, atoi(argv[4]), atoi(argv[5]), getenv("OLD") != 0, &came, &now); stage_note(&now, count, image, note);
         if (k != STAGE_STOP && argc > 8) { stage_record(&now, count, generation, image, &r); f = fopen(argv[8], "wb"); fwrite(&r, sizeof r, 1, f); fclose(f); }
         printf("%s \"%s\" %u\n", names[k], k == STAGE_STOP ? "" : note, came); return 0;
     }

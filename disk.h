@@ -7,7 +7,7 @@
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long u64;
 #define BLOCK 4096u
 
-/* Reads whole blocks of 4096 bytes: `byte` and `bytes` are multiples of it, `to` is aligned to it. 0: read; anything else: not. */
+/* Reads whole blocks of 4096 bytes: `bytes` is a multiple of it, `to` is aligned to it. `byte`: as well, or at least a multiple of the drive's own sectors, as a file begins where its file system puts it. 0: read; anything else: not. */
 struct disk { int (*read)(void *context, u64 byte, void *to, u64 bytes); void *context; };
 
 static inline u32 le16(const u8 *p) { return p[0] | (u32)p[1] << 8; }

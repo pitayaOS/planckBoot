@@ -67,12 +67,18 @@ check_all("a login in text: who gets it, and the setting is gone afterwards", [(
 G = "ABCDEF01-2345-6789-ABCD-EF0123456789"; good = f"{G} bytes {G.replace('-', '').lower()}"
 rows = [(f"a:b:{G}", good), (f"a:b:{G.lower()}", good), (f"::{G}", good), (f"a:{G}", "refused"), (f"a:b:c:{G}", "refused"), (G, "refused"), (f"a:b:{G}0", "refused"), (f"a:b:{G[:-1]}", "refused"), (f"a:b:{G[:-1]}G", "refused"), (f"a:b:{G.replace('-', '0')}", "refused"), (f"a:b:-{G[1:]}", "refused"), ("a:b:", "refused"), ("", "refused")]
 check_all("the volume group in boot-volume", [(t, test("group", t), want) for t, want in rows])
-for name, slot, dropped in (("macos", 1, 0), ("installation-done", 3, 1), ("macos-with-only-the-other-volume", 1, 0)):
+for name, slot, dropped in (("macos", 1, 0), ("installation-done", 3, 1), ("macos-with-only-the-other-volume", 1, 0), ("erased", 1, 0)):
     c = chip.make(name); out = T + "/bank"; have = test("settings", write("chip", c.data), out).split("\n"); parts = nvram.variables(c.bank())
     check(f"settings, {name.replace('-', ' ')}", have, [f"group {chip.GROUP}", f"numbers 112 24 slot {slot}", f"policy {h384(chip.NUMBERS[16 * slot:16 * slot + 16]).hex().upper()}", f"dropped {dropped}"])
     left = open(out, "rb").read(); check("and what the kernel gets of them", left == nvram.bank({k: v for k, v in parts["2common"].items() if k != "one-time-boot-command"}, parts["2system"], generation=c.generation))
 
 # ---- damaged files ----
+# ---- the version of a macOS, in its approval ----
+def love(name, *props, room=32): return test("love", write(name, img4.manifest(img4.machine(img4.ID, *props), img4.entry("isys", img4.prop("DGST", octets(h384(b"x"))), img4.prop("love", octets(b"9.9.9.0.0,0"))))), room)
+V = b"26.3.91.0.0,0"; rows = [("as in Apple's", [octets(V)], f"13 {V.decode()}"), ("as another kind of text", [img4.ia5(V.decode())], f"13 {V.decode()}"), ("twice, the same", [octets(V)] * 2, f"13 {V.decode()}"), ("two that differ", [octets(V), octets(b"26.3.92.0.0,0")], "-1 "), ("the second one shorter", [octets(V), octets(V[:-1])], "-1 "), ("the second one longer", [octets(V[:-1]), octets(V)], "-1 "), ("none", [], "0 "), ("a number", [number(26)], "-1 "), ("empty", [octets(b"")], "-1 "), ("a byte that is no letter", [octets(b"26.3\n")], "-1 ")]
+check_all("the version in an approval", [(what, love("love", *(img4.prop("love", v) for v in values)), want) for what, values, want in rows]); check("just enough room for it, and one letter less", (love("love", img4.prop("love", octets(V)), room=14), love("love", img4.prop("love", octets(V)), room=13)), (f"13 {V.decode()}", "-1 "))
+check_all("the build of a version", [(v, test("build", v), want) for v, want in (("26.3.91.0.0,0", "26C91"), ("25.7.450.0.0,0", "25G450"), ("25.1.5.0.0,0", "25A5"), ("9.26.99999.0.0,0", "9Z99999"), ("26.3.91.1.0,0", "refused"), ("26.0.91.0.0,0", "refused"), ("26.27.1.0.0,0", "refused"), ("26.3.0.0.0,0", "refused"), ("26.3.91", "refused"), ("26.3.91.0", "refused"), ("", "refused"), ("26C91", "refused"), ("26.3.123456.0.0,0", "refused"), ("126.3.91.0.0,0", "refused"))])
+check("where a local policy lies", test("place", chip.GROUP), f"{1 + 36 + 13 + 96 + 5} /{chip.GROUP}/LocalPolicy/{h384(b'0123456789abcdef').hex().upper()}.img4")
 def harm(seed):
     out = test("files", T + "/files", HARM=seed); more = test("policy", T + "/files/policy.img4", HARM=seed)
     if "CRASH" in out + more or "differ" in out: return seed, out + more, ""

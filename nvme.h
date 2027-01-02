@@ -14,6 +14,8 @@ struct nvme {
 };
 int nvme_start(struct nvme *n, u64 registers, void *memory, u64 (*microseconds)(void));
 int nvme_read(void *nvme, u64 byte, void *to, u64 bytes);                   /* a struct disk's read() */
+/* The only write in planckBoot, a struct hibernate's write(): an image of macOS's memory is marked as used, and that is on the drive for good. It reads the block at `byte` once more, and writes only if an image waits there and `from` differs from it in nothing but the mark */
+int nvme_used(void *nvme, u64 byte, const void *from);
 int nvme_stop(struct nvme *n);                                              /* tells the drive to finish, and turns the controller off: from then on it touches no memory */
 
 /* The first byte of the `skip`-th partition, from 0, of a type (16 bytes as on the disk); 0: none, or no sound table */

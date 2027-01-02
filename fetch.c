@@ -10,6 +10,7 @@
 #include "launch.c"
 #undef handoff
 #include "apfs.h"
+#include "before.h"
 #include "boot.h"
 #include "fat.h"
 #include "im4p.h"
@@ -56,8 +57,9 @@ static void move(u64 to, u64 from, u64 bytes)
     }
 }
 
-static struct { const char *what, *why, *volume; u32 bank, generation, ours; int first, once, other, saves; } one;
-static int failed(const char *what, const char *why) { one.what = what; one.why = why; puts_("[planckBoot] "); puts_(what); puts_(": "); puts_(why); puts_("\n"); return 0; }
+static struct { const char *what, *why, *advice, *volume; char named[32]; u32 bank, generation, ours; int first, once, other, saves, trial; } one;
+#define ADD "The pitayaOS app can add them. Nothing has to be erased."
+static int failed(const char *what, const char *why) { one.what = what; one.why = why; one.advice = 0; puts_("[planckBoot] "); puts_(what); puts_(": "); puts_(why); puts_("\n"); return 0; }
 
 static u8 *value(u8 *node, const char *name, u32 size)
 { h32 n = 0; const u8 *v = prop(node, name, &n, 0); return v && n == size ? (u8 *)v : 0;
@@ -180,6 +182,20 @@ static int trust_lists(struct scratch *s, u8 *chosen, u8 *e, char *path, u32 n, 
     puts_("\n"); return 1;
 }
 
+/* Do the macOS that starts and the kernel with its drivers belong together? Both say the long version: macOS in its approval, which the local policy names, so that it is right in the middle of an update, too; the image in the tree, where pack.py puts it (--restore-version). An older kernel under a newer macOS comes to no desktop.
+ * If one of them does not say it, this is not compared. Preboot is mounted in s->apfs; `room`: for a small file */
+static int same_version(struct scratch *s, u8 *chosen, u8 *e, char *path, const char *group, u64 room, const u8 *ticket, u32 size)
+{
+    char its[32], ours[32], build[16], there[16]; u32 n; u8 *const properties = child(chosen, e, "manifest-properties"); h32 have = 0; const u8 *const love = properties ? prop(properties, "love", &have, 0) : 0;
+    const int known = manifest_text(ticket, size, "love", its, sizeof its); u32 k = 0; for (; love && k < have && k < sizeof ours - 1 && love[k] > 32 && love[k] < 127; k++) ours[k] = love[k];
+    ours[k] = 0; if (known < 1 || !k) { puts_(known < 1 ? "[drive] the approval does not say the version of this macOS: not compared\n" : "[drive] the image does not say for which version of macOS it is: not compared\n"); return 1; }
+    puts_("[drive] macOS "); puts_(its); puts_(", the image is for "); puts_(ours); puts_("\n"); if (same_text(its, ours)) return 1;
+    n = text(one.named, 0, "macOS"); char version[16];                          /* a name for people, if the file that has it speaks of the same macOS */
+    (void)text(path, text(path, text(path, 0, "/"), group), "/restore/SystemVersion.plist");
+    if (!boot_build(its, build) && !load(&s->apfs, path, room, &have) && stage_string((const u8 *)room, have, "ProductBuildVersion", there, sizeof there) > 0 && same_text(there, build) && stage_string((const u8 *)room, have, "ProductVersion", version, sizeof version) > 0) (void)text(one.named, text(one.named, n, " "), version);
+    (void)failed(one.named, "it is on this drive, but its start files are not on FIRMWARE"); one.advice = ADD; return 0;
+}
+
 /* A manifest for AppleVPBootPolicy, as Apple's loader leaves it: in /chosen/boot-object-manifests a name with eight bytes of address and eight of length, there the bare manifest (IM4M), not the file around it. Only these two are read from there: the local
  * policy ("lpol") and the approval of this macOS, by the name of the iBoot that lies in the same folder ("ibot"). From a wrong lpol the extension makes a panic, so the copy is compared. Without the node or the name nothing is handed on */
 static int manifest(u8 *chosen, u8 *e, const char *name, const u8 *from, u32 size)
@@ -221,8 +237,9 @@ static const char *unfit(u8 *chosen, const u8 *m, u32 size, const u8 *numbers, c
 /* The installed macOS, told what Apple's own loader tells it (boot.h). Which one: the settings' boot-volume names its volume group. For how it may start there is a local policy on the boot container (ISC), found by a number in the settings; it
  * names the approval of this macOS by its fingerprint, and that is also the name of the folder on Preboot with its boot files. From there: the fingerprint of the sealed system volume, which the kernel compares with the one on the drive.
  * The kernel itself is ours, from the image. After an installation the settings say one-time-boot-command = post-upgrade: Apple's small system (BaseSystem) then starts first, puts the last things in their place and restarts. Like Apple's loader
- * this takes that word out of the settings, but only in memory: if nothing comes of the start, the chip still has it. Nothing is ever written to the drive or the chip here. */
-static int macos(struct disk d, struct scratch *s, u64 file, u8 *line, u8 *chosen, u8 **end, u64 id)
+ * this takes that word out of the settings, but only in memory: if nothing comes of the start, the chip still has it. Nothing is ever written to the drive or the chip here.
+ * Behind "Erase All Content and Settings" there is no local policy, and macOS starts without one (before.h): the same approval as before, with none of what a policy can allow */
+static int macos(struct disk d, struct scratch *s, u64 file, u8 *line, const u8 *root_, u8 *chosen, u8 **end, u64 id)
 {
     static const struct { const char *name, *tag; u32 width; } told[] = { { "lp-nsih", "nsih", 48 }, { "lp-lpnh", "lpnh", 48 }, { "lp-rpnh", "rpnh", 48 }, { "lp-spih", "spih", 48 }, { "lp-stng", "stng", 8 },
         { "lp-smb0", "smb0", 4 }, { "lp-smb1", "smb1", 4 }, { "lp-smb2", "smb2", 4 }, { "lp-hrlp", "hrlp", 1 } };
@@ -230,23 +247,23 @@ static int macos(struct disk d, struct scratch *s, u64 file, u8 *line, u8 *chose
     u8 *const uuid = value(chosen, "boot-uuid", 37), *const preboot = value(chosen, "apfs-preboot-uuid", 37), *const place = value(chosen, "boot-objects-path", 140), *const snapshot = value(chosen, "root-snapshot-name", 85);
     u8 *const system = hashes ? value(hashes, "system-volume-auth-blob", ROOT_HASH) : 0, *const base = hashes ? value(hashes, "base-system-volume-auth-blob", ROOT_HASH) : 0;
     if (!asmb || !approval || !uuid || !preboot || !place || !snapshot || !system || !base) return failed("tree", "no room for what macOS is told");
-    char setting[128], once[32], group[37], hex96[97], path[256], name[85]; u8 bytes[16], numbers[112], misc[24], hash[48], nsih[48], v[48], blob[ROOT_HASH]; u32 size, at, length, n; u64 theirs, start; int r;
+    char setting[128], once[32], group[37], hex96[97], path[256], name[85]; u8 bytes[16], numbers[112] = { 0 }, misc[24], hash[48], nsih[48], v[48], blob[ROOT_HASH]; u32 size = 0, at = 0, length = 0, n; u64 theirs, start; int r;
 
     if (!one.volume[0]) return failed("settings", "no boot-volume");
     text(setting, 0, one.volume);                                               /* of 127 letters at most (stage.h) */
     if (boot_group(setting, group, bytes)) return failed("settings", "boot-volume names no volume group");
-    if (settings_bytes(bank, "boop-storage-nonces", numbers, sizeof numbers) != sizeof numbers) return failed("settings", "no numbers for a local policy (boop-storage-nonces)");
+    const int numbered = settings_bytes(bank, "boop-storage-nonces", numbers, sizeof numbers) == sizeof numbers; if (!numbered && (one.first || settings_there(bank, "boop-storage-nonces"))) return failed("settings", "no numbers for a local policy (boop-storage-nonces)");
     if (!(start = gpt_find(d, gpt_isc, 0, s->queues + 5 * BLOCK))) return failed("boot container", "no such partition");
     if ((r = apfs_open(&s->apfs, d, start)) || (r = apfs_mount(&s->apfs, "iSCPreboot", APFS_PREBOOT))) return failed("iSCPreboot", apfs_error(r));
-    const int kept = settings_bytes(bank, "boop-storage-misc", misc, sizeof misc);
-    for (int slot = boot_policy_slot(misc, kept);; slot = 1) {
-        sha384(numbers + 16 * slot, 16, hash); upper_hex(hash, 48, hex96);
-        text(path, text(path, text(path, text(path, text(path, 0, "/"), group), "/LocalPolicy/"), hex96), ".img4");
+    const int kept = boot_policy_state(bank, misc); r = APFS_NOT_FOUND;
+    for (int slot = boot_policy_slot(misc, kept); numbered; slot = 1) {
+        sha384(numbers + 16 * slot, 16, hash); (void)boot_policy_path(group, numbers + 16 * slot, path);
         r = load(&s->apfs, path, file, &size);
-        if (r != APFS_NOT_FOUND || slot == 1) { puts_("[drive] local policy: "); puts_(slot == 1 ? "the one in force" : "the proposed one"); short_hash(", ", hash); puts_("\n"); break; }
+        if (r != APFS_NOT_FOUND || slot == 1) { puts_("[drive] local policy: "); puts_(slot == 1 ? "the one in force" : "the proposed one"); short_hash(", ", hash); puts_(r == APFS_NOT_FOUND ? ", is not there\n" : "\n"); break; }
     }
-    if (r) return failed("local policy", apfs_error(r));
+    const int bare = r == APFS_NOT_FOUND && !one.first; if (r && !bare) return failed("local policy", apfs_error(r));
     const u8 *const policy = (const u8 *)file;
+    if (!bare) {
     if (img4_manifest(policy, size, &at, &length)) return failed("local policy", "not an IMG4 with a manifest");
     if (!ticket_id(policy + at, length, &theirs) && theirs != id) return failed("local policy", "is for another unique-chip-id");
     if (policy_value(policy + at, length, "lpnh", v, 48) != 1) return failed("local policy", "does not say its own number");
@@ -257,20 +274,31 @@ static int macos(struct disk d, struct scratch *s, u64 file, u8 *line, u8 *chose
         if ((r = policy_value(policy + at, length, told[i].tag, v, told[i].width)) < 0) return failed(told[i].name, "the local policy has it in another form");
         if (r) write(to, v, told[i].width); else e = drop(asmb, told[i].name, e);                      /* one that is not said must not be there: 0 would say something else */
     }
+    }
 
     for (u32 i = 0; (start = gpt_find(d, gpt_apfs, i, s->queues + 5 * BLOCK)); i++) if (!apfs_open(&s->apfs, d, start) && !apfs_look(&s->apfs, 0, APFS_SYSTEM, bytes)) break;
     if (!start) return failed("macOS", "no drive with a system volume of that group");
     const int sealed = apfs_sealed(&s->apfs);
     if ((r = apfs_mount(&s->apfs, 0, APFS_PREBOOT))) return failed("Preboot", apfs_error(r));
+    if (bare) {
+        if (!before_active(&s->apfs, group, s->queues + 5 * BLOCK, nsih)) return failed("local policy", "there is none, and the volume Preboot does not say with which approval this macOS started last");
+        h32 letters = 0; const u8 *const kind = prop((u8 *)root_, "target-sub-type", &letters, 0); const int cryptexes = kind && letters && !kind[letters - 1] && before_cryptexes(&s->apfs, group, (const char *)kind, id, (u8 *)file, v);
+        const int counted = kept == 24 && le64(misc + 12);                      /* the cryptexes' count of the last policy, which AppleVPBootPolicy keeps there */
+        for (u32 i = 0; i < sizeof told / sizeof *told; i++) {
+            u8 *const to = value(asmb, told[i].name, told[i].width); const int which = same_text(told[i].tag, "nsih") ? 1 : cryptexes && same_text(told[i].tag, "spih") ? 2 : cryptexes && counted && same_text(told[i].tag, "stng") ? 3 : 0; if (!to) return failed(told[i].name, "no room in the tree");
+            if (which) write(to, which == 1 ? nsih : which == 2 ? v : misc + 12, told[i].width); else e = drop(asmb, told[i].name, e);
+        }
+        puts_("[drive] no local policy, as behind an erase: macOS starts as it was approved, and nothing that a policy could allow is allowed"); if (cryptexes) short_hash(", cryptexes ", v); puts_(cryptexes ? "\n" : ", no approval for its cryptexes\n");
+    }
     upper_hex(nsih, 48, hex96); n = text(path, text(path, text(path, text(path, 0, "/"), group), "/boot/"), hex96);
     if (n != 139) return failed("boot files", "their path has another length");
     write(place, (const u8 *)path, 140);
     const u64 ticket = file + 0x100000, root = file + 0x200000; u32 long_;
     text(path, n, "/System/Library/Caches/apticket.der"); if ((r = load(&s->apfs, path, ticket, &size))) return failed("apticket.der", apfs_error(r));
-    sha384((const u8 *)ticket, size, hash); for (int i = 0; i < 48; i++) if (hash[i] != nsih[i]) return failed("apticket.der", "is not the one that the local policy names");
+    sha384((const u8 *)ticket, size, hash); for (int i = 0; i < 48; i++) if (hash[i] != nsih[i]) return failed("apticket.der", bare ? "is not the one that its folder names" : "is not the one that the local policy names");
     if (ticket_id((const u8 *)ticket, size, &theirs)) return failed("apticket.der", "names no machine");
     if (theirs != id) return failed("apticket.der", "was given for another unique-chip-id");
-    write(approval, hash, 48);
+    write(approval, hash, 48); if (!same_version(s, chosen, e, path, group, file + 0x200000, (const u8 *)ticket, size)) return 0;
     text(path, n, "/usr/standalone/firmware/root_hash.img4"); if ((r = load(&s->apfs, path, root, &long_))) return failed("root_hash.img4", apfs_error(r));
     if ((r = root_hash((const u8 *)root, long_, "isys", (const u8 *)ticket, size, blob))) return failed("root_hash.img4", r == -1 ? "of an unknown form" : "is not the one that the approval names");
     write(system, blob, ROOT_HASH); root_snapshot(blob, name); write(snapshot, (const u8 *)name, 85);
@@ -281,8 +309,11 @@ static int macos(struct disk d, struct scratch *s, u64 file, u8 *line, u8 *chose
     else return failed("base_system_root_hash.img4", r ? apfs_error(r) : "of an unknown form, or not the one that the approval names");
     if (!trust_lists(s, chosen, e, path, n, file + 0x300000, (const u8 *)ticket, size)) return 0;
     u8 *const job = value(chosen, "pitaya-setup", 4), *const protection = value(asmb, "lp-sip0", 8); char done[8], word[22]; boot_named("pitaya-setup-", group, word);
-    if (!post && job && protection && settings_text(bank, word, done, sizeof done) > 0) {
-        const u32 now = le32(protection), then = boot_protection(now, one.ours, le32(job), done); for (int i = 0; i < 4; i++) *(volatile u8 *)(protection + i) = then >> 8 * i;
+    const u32 ready = settings_text(bank, word, done, sizeof done) > 0 ? boot_job(done) : 0;
+    if (one.trial && job && !ready) return failed("The new version", "PitayaSetup has still to do its work in the one that is there");      /* as after an erase: it would begin it in a start that is for one time */
+    if (one.trial && job) wle(job, ready);                                      /* so it is told the number that it has done: it installs nothing in such a start, and its folders are closed. Here, as later the tree may move */
+    if (!post && job && protection && ready) {
+        const u32 now = le32(protection), then = boot_protection(now, one.ours, one.trial ? ready : le32(job), done); for (int i = 0; i < 4; i++) *(volatile u8 *)(protection + i) = then >> 8 * i;
         if (then != now) puts_("[drive] what PitayaSetup installs is in its place: protected folders are closed\n");
     }
     if (one.other) (void)settings_drop(bank, "alt-boot-volume");                /* the choice is done with, whichever of the two starts: macOS saves the settings without it */
@@ -302,7 +333,7 @@ static int macos(struct disk d, struct scratch *s, u64 file, u8 *line, u8 *chose
     if (post) { *end = without(chosen, "boot-object-manifests", e); puts_("[drive] the local policy is not handed on: it is only proposed at this start\n"); return 1; }
     u8 *const manifests = child(chosen, e, "boot-object-manifests");
     if (manifests && value(manifests, "lpol", 16)) {
-        u8 volumes[16]; const char *const why = boot_group(setting, group, volumes) ? "the settings name no volume group" : unfit(chosen, policy + at, length, numbers, misc, kept, post, volumes, id);
+        u8 volumes[16]; const char *const why = bare ? "there is none" : boot_group(setting, group, volumes) ? "the settings name no volume group" : unfit(chosen, policy + at, length, numbers, misc, kept, post, volumes, id);
         if (why) { puts_("[drive] the local policy is not handed on: "); puts_(why); puts_("\n"); e = drop(manifests, "lpol", e); }
         else if (!manifest(chosen, e, "lpol", policy + at, length)) return 0;
         if (size > 0x4000) { puts_("[drive] the approval is not handed on: longer than 16 KiB\n"); if (value(manifests, "ibot", 16)) e = drop(manifests, "ibot", e); }

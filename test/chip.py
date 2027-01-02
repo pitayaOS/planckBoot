@@ -11,7 +11,7 @@ GROUP, OTHER_GROUP, CONTAINER = "11111111-2222-4333-8444-555555555555", "9999999
 VOLUME, OTHER_VOLUME = f"{CONTAINER}:{GROUP}", f"{CONTAINER}:{OTHER_GROUP}"
 INSTALLATION, OTHER_INSTALLATION = "12345678-1234-4123-8123-123456789ABC", "87654321-4321-4321-8321-CBA987654321"
 NUMBERS = b"".join(hashlib.md5(b"number %d" % i).digest() for i in range(7))      # seven of 16 bytes
-SYSTEM = {"boot-volume", "alt-boot-volume", "boop-storage-nonces", "boop-storage-misc", "com.apple.System.boot-nonce"}      # these stand in 2system, the others in 2common
+SYSTEM = {"boot-volume", "alt-boot-volume", "boop-storage-nonces", "boop-storage-misc", "com.apple.System.boot-nonce", "auto-boot"}      # these stand in 2system, the others in 2common
 def misc(state): return bytes([state]) + bytes(23)                                # boop-storage-misc: 1, the policy is in force; 2, it is only proposed
 
 class Chip:
@@ -40,6 +40,23 @@ def proposed(c, outcome, **k): return c.save(boot_command=None, ota_outcome=outc
 def done(c): return proposed(begun(ready(recovery(c))), "success", alt_boot_volume=VOLUME, one_time_boot_command="post-upgrade", target_uuid=None)
 def tried(c): return c.save(one_time_boot_command=None)                            # the first start has taken the word out, and did not end
 def installed(c): return tried(done(c)).save(ota_outcome=None, ota_uuid=None, alt_boot_volume=None, boot_volume=VOLUME, boop_storage_misc=misc(1))
+
+def given_up(c):                                                                 # Apple's eraser has the policies given up, before it makes the new data volume: AppleVPBootPolicy saves, changes boop-storage-misc, saves, and changes the numbers, which the next save takes along
+    new = lambda i: hashlib.md5(b"new %d" % i).digest(); n = c.now["boop-storage-nonces"]; before = c.now["boop-storage-misc"]
+    c.save().save(boop_storage_misc=b"\1\1\1\0" + before[4:]); c.now["boop-storage-nonces"] = new(0) + n[16:32] + new(2) + new(3) + n[64:96] + n[:16]; return c
+def wiped(c, steps=5):                                                          # "Erase All Content and Settings" as it was seen on a Pi, step by step: the kernel wipes the one part, then the other; then boot-volume, alone, comes back; then auto-boot; then the restart
+    volume = c.now["boot-volume"]; given_up(c); common = {n: None for n in c.now if n not in SYSTEM}; system = {n: None for n in c.now if n in SYSTEM and n != "com.apple.System.boot-nonce"}
+    for change in ((common, system, {"boot_volume": volume}, {"auto_boot": "true"}, {"SystemAudioVolume": b"\0", "SystemAudioVolumeSaved": b"@"}))[:steps]: c.save(**change)
+    return c
+def cleared(c): return c.save(**{n: None for n in c.now if n != "com.apple.System.boot-nonce"})      # "Erase All Content and Settings": the kernel keeps that one for itself
+# the same in a virtual machine, where the eraser puts the numbers back; and behind an update that was given up
+def erased(c): return cleared(c).save(boot_args="", boot_volume=VOLUME, boop_storage_nonces=NUMBERS, auto_boot="true")      # and what Apple's eraser puts back
+
+def started(c): return c.save(boop_storage_misc=bytes(12) + (7).to_bytes(8, "little") + bytes(4))      # the first start of macOS without boop-storage-misc: AppleVPBootPolicy saves it again, with a counter of the local policy in it (seen on a Pi)
+def preparing(c): return c.save(boop_storage_misc=b"\2\0\0\1" + bytes(20), boop_storage_nonces=NUMBERS[:48] + hashlib.md5(b"proposed").digest() + NUMBERS[64:])      # the first thing that an update changes, minutes before its restart
+def updating(c):                                                                # an update that begins in the running macOS: boot-volume goes on naming that one, and of the numbers only proposed ones change
+    c.save(boop_storage_misc=misc(2), boop_storage_nonces=NUMBERS[:48] + hashlib.md5(b"proposed").digest() + NUMBERS[64:], ota_retry_enabled="true")
+    return c.save(alt_boot_volume=OTHER_VOLUME, boot_command="upgrade", ota_snapshot_update="made up", ota_uuid=OTHER_INSTALLATION, target_uuid=OTHER_GROUP, update_volume="made up")
 
 def cut(c, bytes_=900): c.write(c.place() + bytes_, b"\xff" * (BANK - bytes_)); return c      # the power went while this bank was written
 def foreign(c, *banks):
@@ -116,6 +133,58 @@ CHIPS = {
     "a-second-stage-that-did-not-end-goes-first": (U, 2, 2, None, lambda: begun(step()).save(recovery_boot_mode=b"ignition-failure\0")),
     "another-word-for-the-start": (M, 0, 0, "macos", lambda: installed(C()).save(boot_command="recovery")),
     "installed-again-over-a-macos": (U, 1, 1, "again", lambda: begun(ready(installed(C()), installation=OTHER_INSTALLATION, group=OTHER_GROUP))),
+
+    "erased": (M, 0, 0, "erased", lambda: erased(installed(C()))),
+    "erased-and-started-once": (M, 0, 0, "erased", lambda: started(erased(installed(C())))),
+    "erased-started-and-used-for-a-long-time": (M, 0, 0, "erased", lambda: started(erased(installed(C()))).save(40, language="en")),
+    "erased-started-and-recover": (R, 0, 0, "asked", lambda: started(erased(installed(C()))).save(boot_command="recover")),
+    "erased-started-and-an-update-is-ready": (U, 0, 0, "ready", lambda: updating(started(erased(installed(C()))))),
+    "erased-started-and-an-outcome": (R, 0, 0, "unfinished", lambda: started(erased(installed(C()))).save(ota_outcome="success")),
+    "started-without-a-volume": (R, 0, 0, "unfinished", lambda: started(erased(installed(C()))).save(boot_volume=None)),
+    "started-without-the-numbers": (M, 0, 0, "numbers gone", lambda: started(erased(installed(C()))).save(boop_storage_nonces=None)),
+    "a-state-of-23-zeros": (R, 0, 0, "unfinished", lambda: erased(installed(C())).save(boop_storage_misc=bytes(23))),
+    "an-update-is-being-prepared": (M, 0, 0, "prepared", lambda: preparing(installed(C()))),
+    "an-update-is-being-prepared-by-an-erased-macos": (M, 0, 0, "prepared", lambda: preparing(started(erased(installed(C()))))),
+    "a-first-part-with-its-numbers": (R, 0, 0, "unfinished", lambda: preparing(base())),
+    "the-kernel-did-not-find-its-drive": (M, 0, 0, "macos", lambda: installed(C()).save(boot_command="recover-system", boot_picker_bringup_reason="missing-boot-media")),
+    "erased-and-the-kernel-did-not-find-its-drive": (M, 0, 0, "erased", lambda: started(erased(installed(C()))).save(boot_command="recover-system", boot_picker_bringup_reason="missing-boot-media")),
+    "erased-and-used-for-a-long-time": (M, 0, 0, "erased", lambda: erased(installed(C())).save(40, language="en")),
+    "erased-and-its-policy-was-changed-since": (M, 0, 0, "macos", lambda: erased(installed(C())).save(boop_storage_misc=misc(1))),
+    "erased-and-recover": (R, 0, 0, "asked", lambda: erased(installed(C())).save(boot_command="recover")),
+    "erased-and-macos-asks-for-recovery": (R, 0, 0, "macos asks", lambda: erased(installed(C())).save(recovery_boot_mode=b"ignition-failure\0")),
+    "erased-and-installed-again": (U, 1, 1, "again", lambda: begun(ready(erased(installed(C())), installation=OTHER_INSTALLATION, group=OTHER_GROUP))),
+    "erased-and-the-first-part-again-cut-off": (R, 0, 0, "unfinished", lambda: first_part(erased(installed(C())), installation=OTHER_INSTALLATION, group=OTHER_GROUP)),
+    "erased-and-an-outcome": (R, 0, 0, "unfinished", lambda: erased(installed(C())).save(ota_outcome="success")),
+    "erased-and-another-word-for-the-start": (R, 0, 0, "unfinished", lambda: erased(installed(C())).save(boot_command="recovery")),
+    "erased-and-another-word-for-one-start": (R, 0, 0, "unfinished", lambda: erased(installed(C())).save(one_time_boot_command="other")),
+    "wiped": (M, 0, 0, "wiped", lambda: wiped(installed(C()))),
+    "wiped-before-boot-volume-was-back": (M, 0, 0, "wiped", lambda: wiped(installed(C()), 2)),
+    "wiped-before-the-system-part-was": (M, 0, 0, "macos", lambda: wiped(installed(C()), 1)),
+    "wiped-and-saved-ten-times-since": (M, 0, 0, "wiped", lambda: wiped(installed(C())).save(10, language="en")),
+    "wiped-and-the-numbers-are-overwritten": (M, 0, 0, "numbers gone", lambda: wiped(installed(C())).save(16, language="en")),
+    "wiped-and-the-kernel-did-not-find-its-drive": (M, 0, 0, "wiped", lambda: wiped(installed(C())).save(boot_command="recover-system", boot_picker_bringup_reason="missing-boot-media")),
+    "wiped-and-recover": (R, 0, 0, "asked", lambda: wiped(installed(C())).save(boot_command="recover")),
+    "wiped-and-a-word-for-one-start": (R, 0, 0, "unfinished", lambda: wiped(installed(C())).save(one_time_boot_command="other")),
+    "wiped-and-the-older-saves-are-of-another-macos": (M, 0, 0, "numbers gone", lambda: wiped(installed(C())).save(boot_volume=OTHER_VOLUME)),
+    "wiped-and-the-save-with-the-numbers-is-damaged": (M, 0, 0, "wiped", lambda: wiped(installed(C())).spoil(9000, 4)),
+    "wiped-while-an-update-was-being-prepared": (M, 0, 0, "wiped", lambda: wiped(preparing(installed(C())))),
+    "wiped-and-erased-again": (M, 0, 0, "wiped", lambda: wiped(wiped(installed(C())).save(boop_storage_misc=b"\1\1\1" + bytes(21), boop_storage_nonces=NUMBERS))),
+    "cut-off-while-it-was-erased": (R, 0, 0, "unfinished", lambda: cleared(installed(C()))),
+    "erased-without-a-volume": (R, 0, 0, "unfinished", lambda: erased(installed(C())).save(boot_volume=None)),
+    "erased-with-only-the-other-volume": (R, 0, 0, "unfinished", lambda: erased(installed(C())).save(boot_volume=None, alt_boot_volume=VOLUME)),
+    "erased-without-the-numbers": (M, 0, 0, "wiped", lambda: erased(installed(C())).save(boop_storage_nonces=None)),
+    "erased-with-too-few-numbers": (R, 0, 0, "unfinished", lambda: erased(installed(C())).save(boop_storage_nonces=NUMBERS[:96])),
+    "erased-with-too-many-numbers": (R, 0, 0, "unfinished", lambda: erased(installed(C())).save(boop_storage_nonces=NUMBERS + bytes(16))),
+    "the-state-is-there-but-empty": (R, 0, 0, "unfinished", lambda: erased(installed(C())).save(boop_storage_misc=b"")),
+    "the-state-is-there-but-too-long": (R, 0, 0, "unfinished", lambda: erased(installed(C())).save(boop_storage_misc=misc(1) + b"1")),
+    "an-installation-that-has-its-state-but-no-numbers": (R, 0, 0, "unfinished", lambda: base().save(boop_storage_misc=misc(2))),
+
+    "an-update-is-ready": (U, 0, 0, "ready", lambda: updating(installed(C()))),
+    "an-update-of-an-erased-macos": (U, 0, 0, "ready", lambda: updating(erased(installed(C())))),
+    "an-update-cut-off-three-times": (U, 3, 3, "again", lambda: begun(begun(begun(updating(installed(C())))))),
+    "an-update-that-apple-gave-up": (U, 1, 2, "again", lambda: begun(updating(installed(C()))).save(ota_outcome="back_to_original_os")),
+    "an-update-that-cannot-be-repeated": (R, 16, 0, "gone", lambda: begun(updating(installed(C()))).save(20)),
+    "an-update-in-its-danger-zone": (U, 0, 0, "ready", lambda: begun(updating(installed(C()))).save(boot_command="upgrade", ota_outcome="initial_engine_no_return", ota_reboot_retry_zone="1", upgrade_retry="1")),
 
     "the-newest-bank-is-damaged": (M, 0, 0, "macos", lambda: installed(C()).save(boot_command="recover").spoil(30000)),
     "its-head-is-damaged": (M, 0, 0, "macos", lambda: installed(C()).save(boot_command="recover").spoil(5)),

@@ -75,7 +75,7 @@ head damaged a wrong byte in its head
 rows damaged a wrong byte in its rows
 short unread a drive that does not read
 E
-while read -r at what; do cp "$T/table" "$T/bent"; printf '\x7b' | dd of="$T/bent" bs=1 seek="$at" conv=notrunc 2> /dev/null; is "a wrong byte: $what" "$(t parts "$T/bent" | tr -d '\n')" "efiiscimageapfs"; done <<'E'
+while read -r at what; do cp "$T/table" "$T/bent"; python3 -I -c 'import sys; f = open(sys.argv[1], "r+b"); f.seek(int(sys.argv[2])); b = f.read(1)[0]; f.seek(-1, 1); f.write(bytes([b ^ 0x10]))' "$T/bent" "$at"; is "a wrong byte: $what" "$(t parts "$T/bent" | tr -d '\n')" "efiiscimageapfs"; done <<'E'
 1057 where the first partition begins
 1160 the kind of the second
 17407 the last one of the table

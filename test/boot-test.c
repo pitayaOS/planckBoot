@@ -92,13 +92,19 @@ int main(int argc, char **argv)
         static u8 b[SETTINGS_BANK]; FILE *f = fopen(argv[2], "rb"); if (!f || fread(b, 1, sizeof b, f) != sizeof b) return 2;
         fclose(f); const int r = boot_text(b, argv[3], atoi(argv[4])); f = fopen(argv[5], "wb"); fwrite(b, 1, sizeof b, f); fclose(f); printf("%d\n", r); return 0;
     }
+    if (argc > 2 && !strcmp(argv[1], "love")) {                                 /* <approval> <room> */
+        const int fd_ = open(argv[2], O_RDONLY); const long m = lseek(fd_, 0, SEEK_END); u8 *const b = malloc(m ? m : 1); if (pread(fd_, b, m, 0) != m) return 2;
+        char *const to = malloc(atoi(argv[3])); const int r = manifest_text(b, m, "love", to, atoi(argv[3])); printf("%d %s\n", r, r > 0 ? to : ""); free(to); free(b); return 0;
+    }
+    if (argc > 2 && !strcmp(argv[1], "build")) { char to[16]; puts(boot_build(argv[2], to) ? "refused" : to); return 0; }
+    if (argc > 2 && !strcmp(argv[1], "place")) { char to[160]; const u32 m = boot_policy_path(argv[2], (const u8 *)"0123456789abcdef", to); printf("%u %s\n", m, to); return 0; }
     char uuid[37]; u8 g[16];
     if (!strcmp(argv[1], "group")) { if (boot_group(argv[2], uuid, g)) puts("refused"); else { printf("%s ", uuid); show("bytes", g, 16); } return 0; }
     static u8 bank[SETTINGS_BANK], nonces[112], misc[24], h[48]; u32 index, generation; char text[1024], hex[97];
     if (argc < 4 || (fd = open(argv[2], O_RDONLY)) < 0 || newest(from_file, bank, &index, &generation)) return 1;
     if (settings_text(bank, "boot-volume", text, sizeof text) < 0 && settings_text(bank, "alt-boot-volume", text, sizeof text) < 0) return 1;
     if (boot_group(text, uuid, g)) return 1;
-    const int n = settings_bytes(bank, "boop-storage-nonces", nonces, 112), k = settings_bytes(bank, "boop-storage-misc", misc, 24), slot = boot_policy_slot(misc, k); printf("group %s\nnumbers %d %d slot %d\n", uuid, n, k, slot);
+    const int n = settings_bytes(bank, "boop-storage-nonces", nonces, 112), k = (memset(misc, 2, 24), boot_policy_state(bank, misc)), slot = boot_policy_slot(misc, k); printf("group %s\nnumbers %d %d slot %d\n", uuid, n, k, slot);
     if (n == 112) { sha384(nonces + 16 * slot, 16, h); upper_hex(h, 48, hex); printf("policy %s\n", hex); }
     printf("dropped %d\n", settings_drop(bank, "one-time-boot-command")); FILE *o = fopen(argv[3], "wb"); fwrite(bank, 1, sizeof bank, o); fclose(o); return 0;
 }

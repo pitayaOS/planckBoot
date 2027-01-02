@@ -6,6 +6,15 @@
  *   ota-outcome = initial_monitor, initial_engine, ..._failure, back_to_original_os, without that command     the second stage has begun and did not end
  *   one-time-boot-command = post-upgrade, or boop-storage-misc begins with 2 after a success      the policy is only proposed: the first start after the installation
  *   boop-storage-misc begins with 1, and a volume is named     macOS
+ *   boop-storage-misc is not there or begins with 0, its seven numbers (boop-storage-nonces) and boot-volume are there, and no word of an installation      macOS, behind "Erase All Content and Settings", which clears the settings and
+ *                                                              puts only these back, or behind an update that was given up (stage_back()). In the first start after that AppleVPBootPolicy saves boop-storage-misc again: zeros, and a counter of the local policy behind them.
+ *                                                              An installation has it before it has the numbers, and there it begins with 2
+ *   the same, but it begins with 2      macOS, and an update of it was still being prepared: nothing of macOS itself has been changed yet. In a first installation no boot-volume is there
+ *   boot-volume alone: neither boop-storage-misc nor the numbers      macOS, behind "Erase All Content and Settings" on a board: Apple's eraser puts the numbers back only in a virtual machine. But before it wipes the settings it has the policies given up
+ *                                                              (boop-storage-misc: 1 1 1; the number 0 becomes number 6, by which a policy that is there still counts; 0, 2 and 3 are new), and the kernel saves at each of these steps. So an older bank has
+ *                                                              both as they belong together, and they go back from there, for Recovery's policy and for those to come: the eraser has removed macOS's own (before_there()). If they are overwritten, macOS starts all the same.
+ *                                                              Cut off before boot-volume is back: that as well, if that 1 in the third byte says that an eraser was at work
+ *   boot-command = recover-system                              nothing: the kernel did not find its drive for a minute, says so and restarts. Recovery would not find it either, so the same start is tried again
  *   boot-command = recover                                     Recovery, once: one.c takes the command out of what the kernel gets and saves
  *   recovery-boot-mode = ignition-failure or another word      Recovery, once, as on a Mac: macOS could not start and asks for it. An installation whose second stage waits or did not end goes first
  *   anything else                                              the first part of the installation never ended, or never began */
@@ -36,7 +45,7 @@ static int take(int (*read)(u32, u8 *, u32), u32 *left, const u32 *age, u8 *bank
 
 int stage_choose(int (*read)(u32, u8 *, u32), u8 *bank, u8 *spare, struct stage *s)
 {
-    u32 age[SETTINGS_BANKS], left = 0, other; char command[32], once[32], outcome[40], result[32], mine[64], theirs[64]; int n, k;
+    u32 age[SETTINGS_BANKS], left = 0, other; char command[32], once[32], outcome[40], result[32], mine[64], theirs[64]; int n, k = 0;
     *s = (struct stage){ .kind = STAGE_RECOVERY, .why = "" };
     for (u32 i = 0; i < SETTINGS_BANKS; i++) {                                  /* first only what looks like the head of a bank; whether it is whole, take() sees */
         u8 h[32]; int fine = 0;
@@ -54,11 +63,11 @@ int stage_choose(int (*read)(u32, u8 *, u32), u8 *bank, u8 *spare, struct stage 
     s->newest = s->from = n; get(bank, STAGE_NOTE, s->mark, sizeof s->mark); get(bank, "boot-volume", s->boot, sizeof s->boot); get(bank, "alt-boot-volume", s->alt, sizeof s->alt);
     get(bank, "boot-command", command, sizeof command); get(bank, "one-time-boot-command", once, sizeof once); get(bank, "ota-outcome", outcome, sizeof outcome); get(bank, "ota-result", result, sizeof result);
     const int slot = policy(bank);
-    if (is(command, "upgrade")) { s->kind = STAGE_UPDATE; s->why = "the installer's first part is done"; return 0; }
+    if (is(command, "upgrade")) { s->update = 1; s->kind = STAGE_UPDATE; s->why = "the installer's first part is done"; return 0; }
     if (is(command, "recover")) { s->kind = STAGE_RECOVERY; s->why = "the settings ask for it (boot-command = recover)"; return 0; }
     if (is(outcome, "initial_monitor") || is(outcome, "initial_engine") || is(outcome, "initial_engine_failure") || is(outcome, "initial_engine_no_return") || is(outcome, "back_to_original_os")) {
         /* Again, with the settings from before it: the newest older bank of the same installation that still says so. Each attempt leaves one bank with initial_monitor */
-        get(bank, "ota-uuid", mine, sizeof mine); s->failed = is(outcome, "initial_monitor");
+        s->update = 1; s->reverted = is(outcome, "back_to_original_os"); get(bank, "ota-uuid", mine, sizeof mine); s->failed = is(outcome, "initial_monitor");
         while ((k = take(read, &left, age, spare, &other)) >= 0) {
             get(spare, "ota-uuid", theirs, sizeof theirs); if (!mine[0] || !is(mine, theirs)) break;
             get(spare, "boot-command", command, sizeof command); get(spare, "ota-outcome", outcome, sizeof outcome);
@@ -83,8 +92,42 @@ int stage_choose(int (*read)(u32, u8 *, u32), u8 *bank, u8 *spare, struct stage 
         return k == -2 ? -2 : 0;
     }
     if (slot == 1 && (s->boot[0] || s->alt[0])) { s->kind = STAGE_MACOS; s->why = "macOS is installed"; return 0; }
+    u8 numbers[112], misc[24] = { 0 }; const int known = !settings_there(bank, "boop-storage-misc") || (settings_bytes(bank, "boop-storage-misc", misc, sizeof misc) == sizeof misc && (!misc[0] || misc[0] == 2));
+    if (s->boot[0] && known && settings_bytes(bank, "boop-storage-nonces", numbers, sizeof numbers) == sizeof numbers
+        && (!settings_there(bank, "boot-command") || is(command, "recover-system")) && !settings_there(bank, "one-time-boot-command") && !settings_there(bank, "ota-outcome")) {
+        s->kind = STAGE_MACOS; s->quiet = misc[0] ? 2 : 1; s->why = misc[0] ? "macOS is installed, and an update of it was still being prepared" : "macOS is installed (its settings were erased, or an update was given up)";
+        if (misc[0]) s->alt[0] = 0;                                             /* the update's own, and not somebody's choice */
+        return 0;
+    }
+    if (known && misc[0] != 2 && !settings_there(bank, "boop-storage-nonces") && !s->alt[0] && (!settings_there(bank, "boot-command") || is(command, "recover-system")) && !settings_there(bank, "one-time-boot-command") && !settings_there(bank, "ota-outcome")) {
+        while (!settings_there(bank, "boop-storage-misc") && (k = take(read, &left, age, spare, &other)) >= 0) {
+            char volume[128]; get(spare, "boot-volume", volume, sizeof volume); if (s->boot[0] && volume[0] && !is(volume, s->boot)) break;      /* from before this macOS */
+            const int state = settings_bytes(spare, "boop-storage-misc", misc, sizeof misc); if (!settings_there(spare, "boop-storage-nonces") && !settings_there(spare, "boop-storage-misc")) continue;        /* wiped, too */
+            if (!volume[0] || settings_bytes(spare, "boop-storage-nonces", numbers, sizeof numbers) != sizeof numbers || (!s->boot[0] && (state != sizeof misc || misc[2] != 1))) break;
+            if (settings_take(bank, spare, "boop-storage-nonces") || (state == sizeof misc && misc[0] == 1 && settings_take(bank, spare, "boop-storage-misc")) || (!s->boot[0] && settings_take(bank, spare, "boot-volume"))) break;
+            for (u32 i = 0; i < sizeof volume; i++) s->boot[i] = volume[i];
+            s->kind = STAGE_MACOS; s->quiet = 1; s->wiped = k + 1; s->why = "macOS is installed (it was erased, and the numbers of its policy with it: they are back from an older save)"; return 0;
+        }
+        if (k == -2) return -2;
+        if (s->boot[0]) { s->kind = STAGE_MACOS; s->quiet = 1; s->why = "macOS is installed (it was erased, and the numbers of its policy are gone)"; return 0; }       /* AppleVPBootPolicy makes new ones */
+    }
     s->why = "the first part of the installation did not end"; return 0;
 }
+
+int stage_back(u8 *bank)
+{
+    static const char *const words[] = { "boot-command", "one-time-boot-command", "recovery-boot-mode", "alt-boot-volume", "boop-storage-misc", "target-uuid", "update-volume", "ota-uuid", "ota-outcome", "ota-snapshot-update", "ota-retry-enabled", "ota-reboot-retry-zone", "upgrade-retry" };
+    char volume[128]; u8 numbers[112]; for (u32 i = 0; i < sizeof words / sizeof *words; i++) (void)settings_drop(bank, words[i]);
+    get(bank, "boot-volume", volume, sizeof volume); return volume[0] && settings_bytes(bank, "boop-storage-nonces", numbers, sizeof numbers) == sizeof numbers;
+}
+int stage_way(const struct stage *s, int found, int able, int old)
+{
+    if (!s->update) return s->kind;
+    if (old && (s->kind != STAGE_UPDATE || s->reverted || !found || !able)) return STAGE_MACOS;
+    return s->kind != STAGE_UPDATE || !found ? STAGE_RECOVERY : able ? STAGE_UPDATE : STAGE_STOP;
+}
+
+int stage_trial(const struct stage *s, int start, int once) { return s->kind == STAGE_MACOS && start == STAGE_MACOS && !s->update && s->quiet != 2 && !once; }
 
 static const char letters[] = "RUFM";
 static int letter(char c) { for (int i = 0; i < 4; i++) if (letters[i] == c) return i; return -1; }
@@ -120,14 +163,15 @@ void stage_note(const struct stage_past *now, u32 count, u32 image, char note[32
     *q++ = letters[now->meant]; *q++ = letters[now->started]; *q++ = ' '; q = decimal(q, now->times < count ? count - now->times : 1); *q++ = ' '; q = decimal(q, count); *q++ = ' '; for (int i = 28; i >= 0; i -= 4) *q++ = "0123456789abcdef"[image >> i & 15]; *q = 0;
 }
 
-int stage_limit(const struct stage_past *p, int wanted, u32 failed, u32 *came, struct stage_past *now)
+int stage_limit(const struct stage_past *p, int wanted, u32 failed, int old, u32 *came, struct stage_past *now)
 {
     const int before = p->meant == wanted, instead = before && p->started != wanted && wanted == STAGE_UPDATE; int start = wanted; *came = failed; *now = (struct stage_past){ wanted, wanted, before ? p->times : 0, p->meant < 0 ? 0 : p->dead };
     if (now->dead > *came) *came = now->dead;
-    if (wanted == STAGE_RECOVERY || instead) { start = STAGE_RECOVERY; if (now->times > *came) *came = now->times; if (now->times >= STAGE_RECOVERIES) start = STAGE_STOP; }
+    if (instead && old && p->started == STAGE_MACOS && now->times < STAGE_OLD) start = STAGE_MACOS;      /* it saved nothing, else the settings would not speak of the update any more */
+    else if (wanted == STAGE_RECOVERY || instead) { start = STAGE_RECOVERY; if (now->times > *came) *came = now->times; if (now->times >= STAGE_RECOVERIES) start = STAGE_STOP; }
     else {
         if (wanted != STAGE_MACOS && now->times > *came) *came = now->times;    /* a macOS that is started often is no failure */
-        if (*came >= STAGE_MOST && wanted == STAGE_UPDATE) { start = STAGE_RECOVERY; now->times = 0; }       /* once a macOS is there, only boot-command = recover leads to Recovery */
+        if (*came >= STAGE_MOST && wanted == STAGE_UPDATE) { start = old ? STAGE_MACOS : STAGE_RECOVERY; now->times = 0; }       /* once a macOS is there, only boot-command = recover leads to Recovery */
     }
     if (now->dead >= STAGE_DEAD || (wanted == STAGE_FIRST && now->times >= STAGE_DEAD)) start = STAGE_STOP;       /* by the starts since the power came on, so that switching it off and on is a new try */
     if (start != STAGE_STOP) now->started = start;

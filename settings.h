@@ -10,6 +10,8 @@
 int settings_text(const u8 *bank, const char *name, char *to, u32 room);
 /* A variable's bytes, whatever they are; their number, or -1 if it is not there or longer than `room` */
 int settings_bytes(const u8 *bank, const char *name, u8 *to, u32 room);
+/* Whether there is a variable of that name, whatever is in it */
+int settings_there(const u8 *bank, const char *name);
 /* Takes a variable out of the bank, which stays whole; how many there were. The chip is not touched: the kernel writes the bank, without it, the next time that it writes anything */
 int settings_drop(u8 *bank, const char *name);
 /* The board's own serial number from the firmware's (flattened) tree, the root's property serial-number: 8 to 20 letters and digits, the rest of the 32 bytes
@@ -23,6 +25,7 @@ int iboot_approval(int (*read)(u32 from, u8 *to, u32 bytes), u8 *block, u8 hash[
 void sha384(const u8 *data, u64 size, u8 out[48]);
 int settings_bank(int (*read)(u32 from, u8 *to, u32 bytes), u32 i, u8 *bank, u32 *generation);      /* one bank: 1 if it is whole, 0 if not after three tries; -2: the chip does not read */
 void settings_fresh(u8 *bank);                                                                      /* a whole bank with no variable in it, generation 0, as the kernel takes it for a new machine */
+int settings_take(u8 *bank, const u8 *from, const char *name);                                       /* a variable as another bank has it, whatever its bytes, into the part of the same name (common, system), in place of one that is there. 0: done; -1: it is not in `from`, or there is no room */
 int settings_put(u8 *bank, const char *name, const char *value);                                    /* a variable of printable letters, in place of one with that name; -1: no room */
 const u8 *fdt_value(const u8 *fdt, u32 room, const char *in, const char *want, u32 most, u32 *length);
 #endif

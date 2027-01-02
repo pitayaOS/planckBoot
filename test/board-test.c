@@ -90,8 +90,23 @@ static int narrow_one(void)
     for (u32 y = 0; y < height; y++) for (u32 x = 0; x < wide; x++) { const u16 v = p[y * wide + x]; if (x >= width ? v != 0x5555 : v && v != 0xffff) { puts("WRONG: a colour, or beside the screen"); return 1; } light += v == 0xffff; }
     puts(light > 5000 ? "fine" : "WRONG: no text"); free(p); return 0;
 }
+/* The slide: never the same twice in a row by more than chance, all over its range */
+static int slide(void)
+{
+    static u8 line[1024]; u8 seed[256]; u32 x = 7, wrong = 0; static u32 often[SLIDES]; static const struct { const char *line; int slides; } lines[] = { { "", 1 }, { "kaslr=0", 0 }, { "-v kaslr=0", 0 }, { "kaslr=0 -v", 0 }, { "a kaslr=0 b", 0 }, { "kaslr=01", 1 }, { "xkaslr=0", 1 }, { "kaslr=", 1 }, { "kaslr=1", 1 }, { "kaslr", 1 } };
+    for (int i = 0; i < 256; i++) seed[i] = rest(&x);
+    while (!board_slide(seed, line)) seed[0]++;
+    const u64 one = board_slide(seed, line); if (one != board_slide(seed, line)) { puts("WRONG: not the same from the same seed"); wrong++; }
+    for (u32 i = 0; i < sizeof lines / sizeof *lines; i++) { memset(line, 0, sizeof line); strcpy((char *)line, lines[i].line); if (!!board_slide(seed, line) != lines[i].slides) { printf("WRONG: with \"%s\"\n", lines[i].line); wrong++; } }
+    memset(line, 'x', sizeof line); memcpy(line + 1016, " kaslr=0", 8); if (board_slide(seed, line)) { puts("WRONG: the word at the line's very end"); wrong++; }
+    memcpy(line + 1016, "xx kaslr", 8); if (!board_slide(seed, line)) { puts("WRONG: a line without an end"); wrong++; } memset(line, 0, sizeof line);
+    for (u32 i = 0; i < SLIDES * 64; i++) { seed[i & 255] = rest(&x); const u64 s = board_slide(seed, line); if (s % SLIDE_STEP || s / SLIDE_STEP >= SLIDES) { puts("WRONG: outside of its range"); return 1; } often[s / SLIDE_STEP]++; }
+    for (u32 i = 0; i < SLIDES; i++) wrong += often[i] < 24 || often[i] > 120;
+    puts(wrong ? "WRONG" : "fine"); return wrong != 0;
+}
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "slide")) return slide();
     if (argc == 2 && !strcmp(argv[1], "narrow")) return narrow_one();
     if (argc == 5 && !strcmp(argv[1], "screen")) { width = atoi(argv[2]); height = atoi(argv[3]); return screen(argv[4]); }
     if (argc == 5 && !strcmp(argv[1], "mark")) { width = atoi(argv[2]); height = atoi(argv[3]); return start(argv[4]); }
@@ -104,6 +119,9 @@ int main(int argc, char **argv)
     u8 r[2][6]; const int radio[2] = { board_radio(t, size, "wifi0", "local-mac-address", r[0]), board_radio(t, size, "bluetooth", "local-bd-address", r[1]) };
     if (getenv("RADIO")) { for (int k = 0; k < 2; k++) { printf(k ? " bluetooth " : "wifi "); if (!radio[k]) printf("none"); else for (int i = 0; i < 6; i++) printf("%02x", r[k][i]); } puts(""); free(t); return 0; }
     if (getenv("NARROW")) { printf("%d\n", board_screen(t, size, &s)); free(t); return 0; }
+    const int speed = board_link(t, size); if (speed < 0 || speed > 3) { puts("BAD: a generation that does not exist"); return 1; }
+    if (getenv("TRIAL")) { printf("%d\n", board_trial(t, size)); free(t); return 0; }
+    if (getenv("LINK")) { printf("%d\n", speed); free(t); return 0; }
     if (getenv("CONFIG")) { u8 c[16]; if (!board_config(t, size, c)) puts("none"); else { for (int i = 0; i < 16; i++) printf("%02x", c[i]); puts(""); } free(t); return 0; }
     if (getenv("CARD")) { printf("%d\n", board_from_card(t, size)); free(t); return 0; }
     const char step = board_stepping(t, size); const int letters = board_serial(t, size, serial), line = board_address(t, size, address);

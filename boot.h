@@ -13,6 +13,8 @@ int boot_other(const char *usual, const char *once, u8 group[16]);
 /* Which of the seven numbers in boop-storage-nonces names the local policy in force: 3, the proposed one, while boop-storage-misc begins with 2, else 1.
  * AppleVPBootPolicy: 0, 1, 4 are the remote, local, recovery policy's in force, 2, 3, 5 the proposed ones */
 int boot_policy_slot(const u8 *misc, int size);
+/* boop-storage-misc, as AppleVPBootPolicy reads it: if it is not there, it is 24 zeros, and none of the numbers is being changed. Apple's "Erase All Content and Settings" leaves it out. How many bytes there are, -1: more than 24 */
+int boot_policy_state(const u8 *bank, u8 misc[24]);
 /* The manifest (IM4M) in an IMG4 file, with its own head: where it begins, and its size. 0: right */
 int img4_manifest(const u8 *b, u32 size, u32 *at, u32 *length);
 /* The approval that hangs on a file which is to be started. 1: there is one, as img4_manifest() says; 0: the file is a bare IM4P and has none; -1: it is an IMG4 file without a whole approval, or neither of the two */
@@ -21,6 +23,12 @@ int img4_approval(const u8 *b, u32 size, u32 *at, u32 *length);
 int manifest_value(const u8 *m, u32 size, const char *tag, u8 *to, u32 width);
 const u8 *manifest_object(const u8 *m, u32 size, const char *type, u32 *length);      /* the properties of the first object of that name, for manifest_value(); 0: none */
 int policy_value(const u8 *m, u32 size, const char *tag, u8 *to, u32 width);          /* as manifest_value(), of a local policy without its certificates */
+/* A text among the properties of the machine in a manifest ("MANP"), such as "love", the long version of the macOS that it was given for: 26.3.91.0.0,0. Its length; 0: not there; -1: of another form, longer than `room` with the zero, or two that differ */
+int manifest_text(const u8 *m, u32 size, const char *tag, char *to, u32 room);
+/* The build of a long version: 26.3.91.0.0,0 is 26C91. 0: right; -1: not such a version, or one of a beta (its fourth number is not 0), of which this is not known */
+int boot_build(const char *version, char to[16]);
+/* Where a local policy lies on the volume iSCPreboot, by its number of 16 bytes. The path's length */
+u32 boot_policy_path(const char group[37], const u8 number[16], char to[160]);
 /* The contents of root_hash.img4 ("isys") or base_system_root_hash.img4 ("csys"), if the approval names just this file. 0: right; -1: not such a file; -2: another one than the approval names */
 int root_hash(const u8 *file, u32 size, const char *type, const u8 *ticket, u32 ticket_size, u8 to[ROOT_HASH]);
 /* Whether the approval names just this file: the IM4P in it, of this type, by its SHA-384. 0: right; -1: not such a file; -2: another one than the approval names */
@@ -30,6 +38,7 @@ u32 trust_module(const u8 *m, u64 size);
 /* The flags of System Integrity Protection (lp-sip0) that macOS gets: `now`, the tree's, without the one that lets root write to protected folders. With that one a program that was changed after it was signed still starts. Only if the image has a list of
  * our own (`ours`), and only once PitayaSetup has written, as `done`, the number of the job that the image has (`job`; 0: none): it installs into such folders, and a new number opens them again */
 u32 boot_protection(u32 now, u32 ours, u32 job, const char *done);
+u32 boot_job(const char *done);                                                /* the number in `done`; 0: none */
 /* The name of a setting that belongs to one macOS: `name` and the first 8 letters of its volume group, as the settings are the machine's and there may be more than one macOS on it. At most 21 letters and the zero.
  * pitaya-setup-...: there PitayaSetup writes that number */
 void boot_named(const char *name, const char *group, char to[22]);

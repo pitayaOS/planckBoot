@@ -6,11 +6,12 @@ At each start planckBoot looks at the drive and at the settings and decides what
 
 | What it finds | What it starts |
 |---|---|
-| no macOS on the drive, a macOS that asks for Recovery because it could not start, or the setting `boot-command = recover` | macOS Recovery |
+| no macOS on the drive, a macOS that asks for Recovery because it could not start, or the setting `boot-command = recover` | macOS Recovery. If it is not there or damaged, an installed macOS in its place, after a text that says why |
 | another macOS on the drive was chosen on Apple's start page, the first page of Recovery | that one, once; with "Always use" from then on |
 | an installation that Apple's installer has begun | the installer's second stage; after three failed attempts, Recovery |
 | an installation that has just finished | the first start of the new macOS |
 | an installed macOS | macOS |
+| an installed macOS that has saved its session and switched itself off | [that session](#hibernation) |
 
 If the same stage fails again and again, planckBoot stops and says so. A new `macos.img` begins to count anew. After a new `recovery.img` alone, switch the power off and on. An installation whose second stage has failed three times has to begin again, from Recovery.
 
@@ -24,12 +25,33 @@ planckBoot reads these words in macOS's settings (`nvram`):
 |---|---|
 | `boot-command=recover` | the next start is Recovery |
 | `recovery-boot-mode` | the same: with it macOS asks for Recovery when it could not start |
+| `boot-image=<place>` | macOS sets it itself: where on the drive its saved session begins |
+| `boot-args` with `boot-image=0` in it | a saved session is given up |
+| `boot-args` with `kaslr=0` in it | the kernel's addresses stay as they were linked. Otherwise planckBoot moves them to another of 1024 places at each start, if the image was packed with `--slide` |
 | `pitaya-text-<the first 8 letters of the volume group>=1` | the next start of this macOS has a login in text in place of the desktop, with the kernel's messages on the screen. It counts for that one start; if macOS stops before it has saved its settings, it can come once more. It needs a kernel that knows `text-start`, and an image that closes the protected folders (`--setup`): with them open, launchd leaves out in every start what is switched off. Don't set it by hand: [`raspi-config`](https://github.com/pitayaOS/PiUtilities) does, together with what macOS needs for it, and again at each login in text; it also leads back to the desktop. Set alone, the desktop comes and each key counts twice, in that one start. A planckBoot that can do this says `pitaya-text` = 2 in `/chosen` of macOS's device tree. See [Security](#security) |
 | `pitaya-setup-<the first 8 letters of the volume group>=<number>` | [PitayaSetup](https://github.com/pitayaOS/PitayaSetup) has done its job; see [Security](#security) |
 
 ## Memory
 
-4 GB is the least that planckBoot accepts, and of more it uses 8 GB. The drive is the one that the Pi's firmware has started from: an SD card, else the NVMe drive. planckBoot never looks at the other one, and never writes to either. macOS needs the driver of the same drive in its kernel collection. USB drives are not supported.
+4 GB is the least that planckBoot accepts, and of more it uses 8 GB. The drive is the one that the Pi's firmware has started from: an SD card, else the NVMe drive. planckBoot never looks at the other one, and writes to neither, but for the mark of a [saved session](#hibernation). macOS needs the driver of the same drive in its kernel collection. USB drives are not supported.
+
+## Hibernation
+
+Only with an image that was packed with `--session`. Any other one leaves the setting `boot-image` out, and never reads or writes a saved session.
+
+**`--session` is for trials only.** It is not safe for everyday use: nothing protects a saved session against being changed or exchanged.
+
+macOS can write its memory to the drive and switch the Pi off. At the next start planckBoot reads the part of it that the kernel needs, checks it and enters the kernel where it stopped; the kernel reads the rest. The form is Apple's own, and the kernel has to be built for it.
+
+- A session is good for one start. Before it goes on, planckBoot marks it on the drive as used. This is the only thing that planckBoot ever writes: four bytes in the first block of the file.
+- If something in it is wrong, planckBoot marks it as used, says why on the screen, and macOS starts as usual. What was open and not saved is lost, the files on the drive are not.
+- The same happens if something else starts first: Recovery, an installation, or another macOS.
+- If the drive does not read the first block or does not take the mark, planckBoot starts nothing: a later start could otherwise go on from a session that is no longer true, and that destroys the file systems. Without the setting `boot-image` macOS starts again.
+- **While a session waits, change nothing around it:** neither the start files nor what is on its drives. An image without `--session`, or an older planckBoot, starts macOS anew and leaves the session waiting. An image with `--session` could later go on from it, and that destroys the file systems.
+- The kernel made for this does not hibernate if a volume of macOS is encrypted, as with FileVault, and only if the image takes sessions (`pitaya-session` in `/chosen`).
+- It is not encrypted: whoever has the drive can read what was in the memory. planckBoot does not take an encrypted one, as nothing keeps its key.
+- Only a few numbers of the kernel's own code have a checksum. The packed pages have none that planckBoot could check.
+- It needs an NVMe drive, and as much memory as at the time when it was saved.
 
 ## The screen
 
@@ -39,9 +61,36 @@ One monitor may be at either HDMI port. With two, the start screen is at the por
 
 A W25Q128 (3.3 V, JEDEC identity `EF4018`) on the header's SPI0: pins 19 (MOSI), 21 (MISO), 23 (SCLK) and 24 (CE0).
 
+## Trying new start files for one start
+
+The Pi's firmware can take the file `tryboot.txt` in place of `config.txt` for a single start, if it is asked to before a restart; in Linux that is `sudo reboot "0 tryboot"`. With another `kernel=` in it, a new `macos.img` is tried, and whatever happens, the start after it is the old one again.
+
+In such a start planckBoot starts macOS and nothing else. It gives [PitayaSetup](https://github.com/pitayaOS/PitayaSetup) no new job, and its folders stay closed. PitayaSetup has to have done its work before; after "Erase All Content and Settings" that is not so, until macOS has started once in the ordinary way. If planckBoot cannot go on, as with a damaged `macos.img`, it says why for half a minute and restarts the Pi. If the new kernel hangs, the Pi restarts by itself after about 16 seconds, if [BroadcomBCM2712Watchdog](https://github.com/pitayaOS/BroadcomBCM2712) is in the kernel collection. If macOS runs and only its desktop does not come, or if it stops later, switch the power off and on.
+
+To keep the new one, write its name into `config.txt`.
+
+The files of one set can lie in a folder of their own on FIRMWARE, with a name of at most 8 letters and digits. Pack such a `macos.img` with `--set=<that name>`: planckBoot then takes the `password.img` from there.
+
+## Start files for more than one version of macOS
+
+**Not tried on a Raspberry Pi yet.** Do not update to another version of macOS on a Pi that you need.
+
+The kernel and its drivers belong to one version of macOS. For another version, lay a second set on FIRMWARE, in a folder with the name of its build, such as `26C91/macos.img` for macOS 27.3.1 (26C91), and its `password.img` beside it. planckBoot looks which macOS is about to start and takes the set for it. So each of two macOS on one drive gets its own.
+
+- **For an update of macOS,** lay the set for the new version there first, then update. Apple's installer goes on with it, and so does the new macOS. Pack this `macos.img` with `--update=<its tree>`, and without `--recovery`.
+- A folder goes before the files in the top folder, if both are for the same version. An image that lies in a folder itself and says so (`--set`) stays with its own files.
+- All sets have to be packed for the same form of planckBoot. The planckBoot of the file that `config.txt` names is the one that runs.
+- planckBoot does not find the folder of a beta by itself.
+
+## PCI Express at generation 3
+
+With the line `dtparam=pciex1_gen=3` in `config.txt` on FIRMWARE, macOS uses the NVMe drive at generation 3, nearly twice as fast. The Raspberry Pi 5 is specified for generation 2, and some drives or cables don't work at 3. Without the line, or with any other value, it is 2.
+
+The Pi's firmware then reads `macos.img` at generation 3, too. planckBoot, Recovery and the installation stay at 2. If the Pi does not start any more, take the line out again on any computer that reads the partition FIRMWARE.
+
 ## If nothing starts
 
-planckBoot then says why on the screen. It changes nothing on the drive. "The SD card" or "The NVMe drive" is the one that the Pi was started from.
+planckBoot then says why on the screen. "The SD card" or "The NVMe drive" is the one that the Pi was started from.
 
 | It says | What helps |
 |---|---|
@@ -49,7 +98,10 @@ planckBoot then says why on the screen. It changes nothing on the drive. "The SD
 | its list of partitions is damaged | Switch the power off and on. If it stays so, repair the list, or write the drive anew, which erases it. |
 | its sectors have 4096 bytes | Another drive, or the same one formatted with 512 bytes. |
 | it does not answer | Look at the cable, then switch the power off and on. |
+| macos.img: it did not come whole from the drive into the memory | Switch the power off and on. With `dtparam=pciex1_gen=3` in `config.txt`, take that line out. |
 | planck.txt: is not on FIRMWARE | Put it back, with the line `settings=chip` or `settings=partition`. |
+| macOS ...: it cannot be installed yet: its start files are not on FIRMWARE | Nothing: an update of macOS came before the start files for it. The macOS from before starts again by itself. Install the update once its start files are there. |
+| macOS ...: it is on this drive, but its start files are not on FIRMWARE | Put the start files for that version of macOS on FIRMWARE. Nothing has to be erased. |
 | settings: the flash chip ... does not answer | Look at the chip's wires, then switch the power off and on. |
 
 ## A partition in place of the chip
@@ -76,9 +128,7 @@ Recovery is a raw disk image, taken out of Apple's installer. The three device t
           --build 25G450 build/macos.img
 ```
 
-`--build` is the build of macOS that the drivers are for: 25G450 is macOS 26.7.5, 26C91 is 27.3.1. If Apple's installer has fetched another one, planckBoot does not start its second stage. After an update of macOS you need a new `macos.img`.
-
-A drive's files are for one version of macOS. planckBoot does not support an upgrade from macOS 26 to 27, nor the two beside each other on one drive: install macOS 27 on an empty drive.
+`--build` is the build of macOS that the drivers are for: 25G450 is macOS 26.7.5, 26C91 is 27.3.1. If Apple's installer has fetched another one, planckBoot starts its second stage only if there are [start files for that version](#start-files-for-more-than-one-version-of-macos), too. Otherwise the macOS from before starts again.
 
 `--text` is for developers: a start then shows the kernel's text on the screen and on the serial line. `--add-recovery`, `--add-update`, `--add-first` and `--add-macos` give one stage more boot arguments: `--add-macos="serial=3"`, with the equals sign. With `--time` the same input makes the same file, byte for byte.
 
@@ -100,7 +150,7 @@ With `--recovery-kernel <kernel collection>` Recovery and the installer's second
 
 - Both files go to `FIRMWARE`. planckBoot reads `recovery.img` only for these two stages, and looks at all of it before it uses it. If it is missing or damaged, Recovery does not start, and the screen says why; macOS does.
 - Recovery's collection needs the driver [PitayaMemoryDisk](https://github.com/pitayaOS/PitayaMemoryDisk), macOS's does not.
-- After an update of macOS a new `macos.img` is enough: the same call without `--recovery`, `--update` and `--recovery-kernel`.
+- `recovery.img` stays as it was when macOS is updated. What the new version needs: [start files for more than one version](#start-files-for-more-than-one-version-of-macos).
 
 `macos.img` works on any board, but it has Apple's drivers in it: do not pass it on.
 
@@ -108,9 +158,15 @@ With `--recovery-kernel <kernel collection>` Recovery and the installer's second
 
 | Partition | Type | Contents |
 |---|---|---|
-| `FIRMWARE` | EFI system, FAT32 with clusters of 4096 bytes or more; the first of this type | `macos.img`, `recovery.img` if there are [two files](#two-files), `config.txt`, `planck.txt`, and the Raspberry Pi's `bcm2712-rpi-5-b.dtb` and `overlays` |
-| Recovery | `50495245-434F-5645-5259-494D41474531` | what `./recovery-part.py make <disk image> <file>` makes |
+| `FIRMWARE` | EFI system, FAT32 with clusters of 4096 bytes or more; the first of this type | `macos.img`, `recovery.img` if there are [two files](#two-files), `config.txt`, `planck.txt`, and the Raspberry Pi's `bcm2712-rpi-5-b.dtb` and `overlays`; `RECOVERY.DSK`, Recovery's disk: what `./recovery-part.py make <disk image> RECOVERY.DSK` makes, about 2 GB |
+| Recovery, on older drives in place of `RECOVERY.DSK` | `50495245-434F-5645-5259-494D41474531` | the same contents |
 | `PitayaNOR`, only for `settings=partition` | `DDD47AC9-C75D-45FE-A2A2-D4783A985CAE` | what `partition.py make <file>` makes. Exactly 16 MiB, at a multiple of 4096 bytes, and only one on the drive |
+
+**"Erase All Content and Settings"** in macOS removes every partition of a type that Apple does not know: `PitayaNOR`, and an older drive's partition for Recovery. `FIRMWARE` and all files on it stay.
+
+- It also removes macOS's local policy, which says how macOS may start. planckBoot then starts macOS without one, with full protection, as it was approved at the installation. Whether macOS can be updated or erased again without one has not been tried.
+- With `RECOVERY.DSK` Recovery is still there afterwards. Without it, and if Recovery is asked for, macOS starts in its place. Starting Recovery from `RECOVERY.DSK` has not been tried on a Raspberry Pi yet.
+- **Do not use it with `settings=partition`:** the settings go with the partition, and the Pi does not start any more.
 
 `planck.txt` has one line, `settings=chip` or `settings=partition`. `config.txt`:
 
@@ -153,7 +209,7 @@ The trees in [DeviceTrees](https://github.com/pitayaOS/DeviceTrees) fit as they 
 - **A start with a login in text** (`pitaya-text-...`) can be asked for by root alone. In that start launchd treats root as if System Integrity Protection were off: root can switch off, stop and signal Apple's own services, and set environment variables for them. The protected folders stay closed, and the next ordinary start is as strict as always. Not every effect of this is known. The kernel's messages, network addresses among them, are on the screen before anybody has logged in.
 - **The machine's number.** Apple's servers approve an installation for a machine's number (ECID). A Pi has none, so planckBoot makes one from the board's serial number. It is always the same for a board.
 - **What the machine calls itself** is in the device tree. Apple's installer needs a machine that it knows, such as its virtual Mac, `VirtualMac2,1`.
-- **The local policy** that Apple's installer leaves on the drive is handed to macOS, as on a Mac.
+- **The local policy** that Apple's installer leaves on the drive is handed to macOS, as on a Mac. Behind "Erase All Content and Settings" there is none, and what only a policy can allow is not allowed.
 
 ## Wi-Fi and Bluetooth
 
@@ -166,7 +222,9 @@ If one is missing, macOS starts without Wi-Fi or without Bluetooth, and the seri
 
 ## Tests
 
-`test/run.sh` runs all tests on a Mac in about a minute. It needs Apple's Command Line Tools, but no Raspberry Pi and no file of Apple's. The code that talks to the hardware is not covered.
+`test/run.sh` runs all tests on a Mac in about two minutes. It needs Apple's Command Line Tools, but no Raspberry Pi and no file of Apple's. The code that talks to the hardware is not covered, except `nvme.c` and `card.cpp`, with a made-up drive and card.
+
+`test/dry.sh <program>` builds a program that does the whole start of macOS up to the kernel with a real drive, and only reads it. It also runs in Linux on a Raspberry Pi; the head of `test/dry.c` says how.
 
 ## The files
 
@@ -178,11 +236,15 @@ If one is missing, macOS starts without Wi-Fi or without Bluetooth, and the seri
 | `pcie.c`, `nvme.c`, `apfs.c`, `fat.c` | reading the drive |
 | `card.cpp`, `SDHost.hpp`, `SDTypes.hpp` | reading an SD card |
 | `monitor.cpp`, `DataLine.hpp` | telling a monitor that the 4K signal of the start before is over |
-| `image.c` | checking and laying out `recovery.img` |
+| `image.c` | checking and laying out `recovery.img`, and a `macos.img` for another version |
+| `before.c` | a macOS that is on the drive already: behind an erase, or while it is being updated |
+| `hibernate.c` | a session of macOS that goes on from the drive |
 | `nor.c`, `settings.c` | reading the flash chip and the settings on it |
 | `partition.c` | the partition in place of the flash chip |
+| `panic.c` | keeps the log of the last panic for macOS |
 | `boot.c`, `fetch.c`, `im4p.h` | what the kernel is told about the installed macOS |
 | `board.c`, `machine.c`, `recovery.c`, `bare.c` | the board's own values, the machine's number, Recovery, a few basics |
 | `screen.c`, `letters/` | the mark and the text on the screen |
 | `mark/` | the mark of a start, not under planckBoot's licence: [LICENSE.txt](mark/LICENSE.txt). Without `mark.h` the screen is black |
-| `pack.py`, `recovery-part.py` | make `macos.img`, `recovery.img` and Recovery's partition |
+| `build.sh` | makes planckBoot itself |
+| `pack.py`, `recovery-part.py` | make `macos.img`, `recovery.img` and Recovery's disk, `RECOVERY.DSK` |

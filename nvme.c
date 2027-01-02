@@ -1,8 +1,9 @@
 /* Copyright 2026 Alex Garcia
  * SPDX-License-Identifier: Apache-2.0
- * nvme.c: reads from an NVMe drive, for the loader: one command at a time, no interrupts, no writes. Registers and commands: the NVM Express Base
+ * nvme.c: reads from an NVMe drive, for the loader: one command at a time, no interrupts. It writes in one place only, nvme_used(). Registers and commands: the NVM Express Base
  * Specification. For a processor with the MMU off: then no cache is between it and the drive, and only the order of accesses needs care. */
 #include "nvme.h"
+#include "hibernate.h"
 
 enum { CAP = 0, CC = 0x14, CSTS = 0x1c, AQA = 0x24, ASQ = 0x28, ACQ = 0x30, DOORBELLS = 0x1000 };
 enum { ENTRIES = 16, LIST = BLOCK / 8, LIMIT = 10000000 };                      /* of a queue; pages in a list; microseconds for a command */
@@ -71,7 +72,7 @@ int nvme_start(struct nvme *n, u64 registers, void *memory, u64 (*microseconds)(
 int nvme_read(void *nvme, u64 byte, void *to, u64 bytes)
 {
     struct nvme *n = nvme; u64 at = (u64)(unsigned long)to; volatile u64 *list = (volatile u64 *)(n->memory + 4 * BLOCK);
-    if ((byte | bytes | at) % BLOCK || byte + bytes < byte || byte + bytes > n->blocks << n->shift) return NVME_FORM;
+    if ((bytes | at) % BLOCK || byte & ((1ul << n->shift) - 1) || byte + bytes < byte || byte + bytes > n->blocks << n->shift) return NVME_FORM;
     while (bytes) {
         const u32 size = bytes < n->largest ? bytes : n->largest, pages = size / BLOCK; const u64 first = byte >> n->shift;
         for (u32 i = 1; pages > 2 && i < pages; i++) list[i - 1] = at + i * BLOCK;
@@ -81,6 +82,18 @@ int nvme_read(void *nvme, u64 byte, void *to, u64 bytes)
         at += size; byte += size; bytes -= size;
     }
     return NVME_OK;
+}
+
+int nvme_used(void *nvme, u64 byte, const void *from)
+{
+    struct nvme *n = nvme; const u8 *const b = from; u8 *const old = n->memory + 5 * BLOCK; const u64 at = (u64)(unsigned long)from, first = byte >> n->shift; int e, other = 0;
+    if ((at | byte) % BLOCK) return NVME_FORM;
+    if ((e = nvme_read(n, byte, old, BLOCK))) return e;
+    for (u32 i = 0; i < BLOCK; i++) other |= (i < HIBERNATE_SIGNATURE || i >= HIBERNATE_SIGNATURE + 4) && b[i] != old[i];
+    if (other || le32(b + HIBERNATE_SIGNATURE) != HIBERNATE_USED) return NVME_FORM;
+    const u32 now = le32(old + HIBERNATE_SIGNATURE); if (now != HIBERNATE_WAITS && now != HIBERNATE_USED) return NVME_FORM;
+    if (now == HIBERNATE_WAITS && (e = command(n, READS, (u32[16]){ 1, 1, 0, 0, 0, 0, (u32)at, at >> 32, 0, 0, (u32)first, first >> 32, (BLOCK >> n->shift) - 1 }))) return e;
+    return command(n, READS, (u32[16]){ 0, 1 });                                /* Flush: out of the drive's cache. Also if an earlier try has written it already */
 }
 
 int nvme_stop(struct nvme *n)

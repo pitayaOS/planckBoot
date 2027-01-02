@@ -42,6 +42,7 @@ void handoff(u64 fdt, u64 args) {
 /* The level at which all cores enter the kernel. leave.S reads it, on cores 1 to 3 too, while the kernel runs. Not 0 here, so that it is in the file */
 volatile u32 kernel_level __asm__("kernel_level") = 2;
 void leave(u64 entry, u64 x0) __asm__("leave") __attribute__((noreturn));
+void leave_at(u64 entry, u64 x0, u64 el2) __asm__("leave_at") __attribute__((noreturn));
 /* Is this word in the kernel's arguments? The memory is read byte by byte, as the MMU is off */
 static int word(const char *line, const char *w)
 {
@@ -53,7 +54,7 @@ static int word(const char *line, const char *w)
 }
 
 /* The generator (RNG200): registers and the order of the steps as in NetBSD's rng200.c and rng200reg.h; the bit that switches it on as in OpenBSD's bcm2711_rng.c (CREDITS.md) */
-void enter(u64 entry, u64 args) {
+static void generator_ready(void) {
     __asm__ volatile("msr daifset, #15");
     hex("\n[launch] EL", (RD(CurrentEL) >> 2) & 3);
     hex(" rng200 was control=", R32(RNG)); hex(" status=", R32(RNG + 0x18));
@@ -62,10 +63,13 @@ void enter(u64 entry, u64 args) {
     R32(RNG) = (R32(RNG) & ~0x1fffu) | 1;
     u64 t = 0; while (!(R32(RNG + 0x24) & 0xff) && t < 450000) { delay_us(10); t += 10; }
     hex("\n[launch] rng200 now control=", R32(RNG)); hex(" status=", R32(RNG + 0x18)); hex(" fifo=", R32(RNG + 0x24));
+}
+static void quiet(void) { while (R32(UART + 0x18) & 8) ; W(sctlr_el2, RD(sctlr_el2) & ~0x1000ul); }     /* the line is empty, and the instructions' cache off, as the firmware had it (head.S) */
+void enter(u64 entry, u64 args) {
+    generator_ready();
     hex("\n[launch] entry=", entry); hex(" boot_args=", args); hex(" hdr=", R32(args));
     if (word((const char *)args + 108, "el2=0") || *(volatile u64 *)((entry & ~0xffful) + 8) != 0x324c457461554e58ul) kernel_level = 1;      /* "XNUatEL2" */
-    puts_(kernel_level == 2 ? "\n[launch] to EL2\n" : "\n[launch] to EL1\n"); while (R32(UART + 0x18) & 8) ;
-    W(sctlr_el2, RD(sctlr_el2) & ~0x1000ul);                                    /* as the firmware had it (head.S) */
+    puts_(kernel_level == 2 ? "\n[launch] to EL2\n" : "\n[launch] to EL1\n"); quiet();
     leave(entry, args);
     __builtin_unreachable();
 }

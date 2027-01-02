@@ -30,6 +30,12 @@ int boot_other(const char *usual, const char *once, u8 group[16])
 }
 
 int boot_policy_slot(const u8 *misc, int size) { return size > 0 && misc[0] == 2 ? 3 : 1; }
+int boot_policy_state(const u8 *bank, u8 misc[24])
+{
+    if (settings_there(bank, "boop-storage-misc")) return settings_bytes(bank, "boop-storage-misc", misc, 24);
+    for (int i = 0; i < 24; i++) misc[i] = 0;
+    return 24;
+}
 
 int img4_manifest(const u8 *b, u32 size, u32 *at, u32 *length)
 {
@@ -95,6 +101,39 @@ int policy_value(const u8 *m, u32 size, const char *tag, u8 *to, u32 width)
     return 0;
 }
 
+int manifest_text(const u8 *m, u32 size, const char *tag, char *to, u32 room)
+{
+    u32 n; const u8 *const o = manifest_object(m, size, "MANP", &n); int found = 0; if (!o || !room) return 0;
+    for (u32 i = 0; n >= 10 && i <= n - 10; i++) {                              /* as in manifest_value() */
+        int same = o[i] == 0x30 && o[i + 2] == 0x16 && o[i + 3] == 4; for (int k = 0; k < 4; k++) same &= o[i + 4 + k] == (u8)tag[k];
+        const u32 l = o[i + 9]; if (!same) continue;
+        if ((o[i + 8] != 4 && o[i + 8] != 0x16 && o[i + 8] != 0x0c) || !l || l > 0x7f || l >= room || o[i + 1] != 8 + l || l > n - i - 10) return -1;
+        for (u32 k = 0; k < l; k++) { const u8 c = o[i + 10 + k]; if (c < 32 || c > 126 || (found && (u8)to[k] != c)) return -1; to[k] = c; }
+        if (found && (u32)found != l) return -1;
+        to[l] = 0; found = l;
+    }
+    return found;
+}
+
+int boot_build(const char *v, char to[16])
+{
+    u32 n[4]; for (int i = 0; i < 4; i++) { u32 d = 0; n[i] = 0; for (; *v >= '0' && *v <= '9' && d < 5; v++, d++) n[i] = 10 * n[i] + *v - '0'; if (!d || *v++ != '.') return -1; }
+    if (!n[0] || n[0] > 99 || !n[1] || n[1] > 26 || !n[2] || n[3]) return -1;
+    char t[8]; int k = 0, l = 0; if (n[0] > 9) to[l++] = '0' + n[0] / 10;
+    to[l++] = '0' + n[0] % 10; to[l++] = 'A' + n[1] - 1; for (u32 x = n[2]; x; x /= 10) t[k++] = '0' + x % 10;
+    while (k) to[l++] = t[--k];
+    to[l] = 0; return 0;
+}
+
+u32 boot_policy_path(const char group[37], const u8 number[16], char to[160])
+{
+    static const char between[] = "/LocalPolicy/", end[] = ".img4"; u8 hash[48]; u32 n = 0; sha384(number, 16, hash);
+    to[n++] = '/'; for (u32 i = 0; group[i] && i < 36; i++) to[n++] = group[i];
+    for (u32 i = 0; between[i]; i++) to[n++] = between[i];
+    upper_hex(hash, 48, to + n); n += 96; for (u32 i = 0; i < sizeof end; i++) to[n + i] = end[i];
+    return n + sizeof end - 1;
+}
+
 int approved(const u8 *f, u32 size, const char *type, const u8 *t, u32 tsize)
 {
     u64 at, n, p = 0, q; u32 l; u8 sum[48], want[48];
@@ -127,10 +166,10 @@ u32 trust_module(const u8 *m, u64 size)
     return n;
 }
 
+u32 boot_job(const char *done) { u32 n = 0, i = 0; for (; i < 5 && done[i] >= '0' + !i && done[i] <= '9'; i++) n = 10 * n + done[i] - '0'; return i && !done[i] ? n : 0; }
 u32 boot_protection(u32 now, u32 ours, u32 job, const char *done)
 {
-    u32 n = 0, i = 0; for (; i < 5 && done[i] >= '0' + !i && done[i] <= '9'; i++) n = 10 * n + done[i] - '0';
-    return ours && job && i && !done[i] && n == job ? now & ~2u : now;          /* CSR_ALLOW_UNRESTRICTED_FS */
+    return ours && job && boot_job(done) == job ? now & ~2u : now;          /* CSR_ALLOW_UNRESTRICTED_FS */
 }
 
 void boot_named(const char *name, const char *group, char to[22])

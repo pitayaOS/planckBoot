@@ -79,6 +79,8 @@ int board_radio(const u8 *t, u32 room, const char *alias, const char *name, u8 o
     return any && all != 0xff && !(name[6] == 'm' && (v[0] & 1));               /* local-mac-address: the lowest bit of the first byte stands for a group; local-bd-address has its lowest byte first */
 }
 
+int board_link(const u8 *t, u32 room) { u32 n = 0; const u8 *const v = at_path(t, room, "/axi/pcie@1000110000", "max-link-speed", 4, &n); return v && n == 4 && be32(v) >= 1 && be32(v) <= 3 ? (int)be32(v) : 0; }
+
 int board_config(const u8 *t, u32 room, u8 out[16])
 {
     static const char okay[] = "okay"; u32 n = 0; const u8 *v = fdt_value(t, room, "aliases", "blconfig", 128, &n); if (!v || n < 3) return 0;
@@ -91,7 +93,31 @@ int board_config(const u8 *t, u32 room, u8 out[16])
     return 1;
 }
 int board_from_card(const u8 *t, u32 room) { return cell(t, room, "bootloader", "boot-mode") == 1; }
+int board_trial(const u8 *t, u32 room) { return cell(t, room, "bootloader", "tryboot") == 1; }
 u32 board_starts(const u8 *t, u32 room) { const u32 v = cell(t, room, "bootloader", "count"); return v < 256 ? v : 0; }
+
+/* The word `kaslr=0` in the boot arguments, by itself */
+static int no_slide(const u8 *line)
+{
+    static const char word[] = "kaslr=0";
+    for (u32 i = 0; i < 1024 && line[i]; i++) {
+        u32 k = 0; if (i && line[i - 1] != ' ') continue;
+        while (word[k] && i + k < 1024 && line[i + k] == (u8)word[k]) k++;
+        if (!word[k] && (i + k == 1024 || !line[i + k] || line[i + k] == ' ')) return 1;
+    }
+    return 0;
+}
+u64 board_slide(const u8 seed[256], const u8 *line)
+{
+    static const char label[] = "the kernel's slide, 1"; u8 all[sizeof label + 256], sum[32];
+    if (no_slide(line)) return 0;
+    for (u32 i = 0; i < sizeof label; i++) all[i] = label[i];
+    for (u32 i = 0; i < 256; i++) all[sizeof label + i] = seed[i];
+    sha256(all, sizeof all, sum); const u64 slide = (u64)((sum[0] | sum[1] << 8) % SLIDES) * SLIDE_STEP;
+    for (u32 i = 0; i < sizeof all; i++) ((volatile u8 *)all)[i] = 0;
+    for (u32 i = 0; i < sizeof sum; i++) ((volatile u8 *)sum)[i] = 0;
+    return slide;
+}
 
 int board_seed(const u32 *words, u32 count, const u8 *t, u32 room, u64 time, u8 out[256])
 {

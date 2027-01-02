@@ -11,7 +11,7 @@ how=(-Os -ffreestanding -mgeneral-regs-only -mstrict-align -march=armv8-a+crc -f
 "$CC" "${how[@]}" -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -c -o "$W/card.o" "$H/card.cpp"
 "$CC" "${how[@]}" -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -c -o "$W/monitor.o" "$H/monitor.cpp"
 "$CC" "${how[@]}" -nostdlib -Wl,-T,"$H/launch.ld",--no-warn-rwx-segments,--build-id=none -o "$W/elf" \
-    "$H"/{one,stage,board,recovery,screen,nvme,apfs,settings,fat,image,machine,boot,bare,pcie,nor,partition}.c "$H/secondary.S" "$H/leave.S" "$W/card.o" "$W/monitor.o"
+    "$H"/{one,stage,board,recovery,hibernate,screen,nvme,apfs,settings,fat,image,machine,boot,before,bare,pcie,nor,partition,panic}.c "$H/secondary.S" "$H/leave.S" "$W/card.o" "$W/monitor.o"
 "${T}nm" "$W/elf" | grep -q '^0000000041000000 T _start$' || { echo "_start is not first"; exit 1; }
 # the variables have to be in the file, as nobody clears them; the stack ends at 0x41080000 (launch.c)
 "${T}readelf" -SW "$W/elf" | awk '$3 ~ /^\.data$/ && $4 != "PROGBITS" {exit 1}' || { echo "its variables are not in the file"; exit 1; }

@@ -49,6 +49,8 @@ Nothing of Apple's is here. What macOS expects of the program that starts it is 
 | `boot.c`, `boot.h`, `im4p.h` | how a local policy, an approval and the fingerprints of the system volumes belong together | Apple's programs: iBEC for virtual Macs, `apfs.kext`, `AppleVPBootPolicy.kext` |
 | `fetch.c` | which values the kernel is told, where, and which of them stop the start when they are wrong | the same programs, XNU, and the kernel's own messages on the Raspberry Pi |
 | `launch.c`, `leave.S`, `pack.py` | the state in which the kernel is entered, its boot arguments | XNU |
+| `panic.c` | the form of a panic's log, and that the program which starts the kernel has to take it out | XNU: `osfmk/kern/debug.h`, `pexpert/arm/pe_init.c` |
+| `hibernate.c`, `test/session.py` | a saved session: its head, the order of its parts, its sums, and what the kernel expects in the memory | XNU: `IOHibernatePrivate.h`, `IOHibernateIO.cpp`, `IOHibernateRestoreKernel.c`, `hibernate_restore.c`, `doc/lifecycle/hibernation.md` |
 
 ## EDK2
 
